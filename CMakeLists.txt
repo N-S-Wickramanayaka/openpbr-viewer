@@ -11,11 +11,13 @@ include(cmake/Assets.cmake)   # downloads the test models into assets/models
 
 add_executable(viewer
     src/main.cpp
+    src/Environment.cpp
     src/Model.cpp
+    src/Options.cpp
+    src/RenderTarget.cpp
+    src/Screenshot.cpp
     src/Shader.cpp
     src/Texture.cpp
-    src/HdrTarget.cpp
-    src/Environment.cpp
 )
 target_include_directories(viewer PRIVATE src)
 target_link_libraries(viewer PRIVATE glad glfw glm::glm imgui stb cgltf mikktspace)

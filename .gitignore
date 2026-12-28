@@ -8,4 +8,5 @@ out/
 CMakeUserPresets.json
 imgui.ini
 *.rdc
+screenshots/
 

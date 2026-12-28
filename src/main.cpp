@@ -9,16 +9,19 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 
 #include "Camera.h"
-#include "Model.h"
-#include "Shader.h"
-#include "HdrTarget.h"
 #include "Environment.h"
+#include "Model.h"
+#include "Options.h"
+#include "RenderTarget.h"
+#include "Screenshot.h"
+#include "Shader.h"
 
 // Laptops with two GPUs: ask the driver for the discrete one (Windows only).
 #ifdef _WIN32
@@ -73,7 +76,7 @@ struct EnvironmentSettings {
     float rotationDegrees = 90.0f;   // 90 puts the panorama's centre at +Z, matching the Khronos Sample Viewer
     float intensity = 1.0f;
     bool showBackground = true;
-    float backgroundBlur = 0.0f;
+    float backgroundBlur = 0.6f;   // the Khronos Sample Viewer blurs its background by default too
     bool furnaceTest = false;
 };
 
@@ -103,6 +106,10 @@ static bool openModel(const std::string& path, Model& model, OrbitCamera& camera
 
 int main(int argc, char** argv)
 {
+    Options options;
+    if (!parseOptions(argc, argv, options)) return EXIT_FAILURE;
+    const bool capturing = !options.screenshotPath.empty();
+
     glfwSetErrorCallback([](int code, const char* text) { std::fprintf(stderr, "[GLFW %d] %s\n", code, text); });
     if (!glfwInit()) return EXIT_FAILURE;
 
@@ -111,13 +118,21 @@ int main(int argc, char** argv)
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_CONTEXT_DEBUG, GLFW_TRUE);
 
-    GLFWwindow* window = glfwCreateWindow(1280, 720, "OpenPBR Viewer", nullptr, nullptr);
+    // The window starts at the render size, shrunk to fit the screen if it is too big. A render size larger
+    // than the screen still renders at full size and is shown scaled down.
+    int areaX = 0, areaY = 0, areaW = 0, areaH = 0;
+    glfwGetMonitorWorkarea(glfwGetPrimaryMonitor(), &areaX, &areaY, &areaW, &areaH);
+    float fit = 1.0f;
+    if (areaW > 0 && areaH > 0)
+        fit = std::min({1.0f, 0.9f * float(areaW) / float(options.width), 0.9f * float(areaH) / float(options.height)});
+    GLFWwindow* window = glfwCreateWindow(int(float(options.width) * fit), int(float(options.height) * fit),
+                                          "OpenPBR Viewer", nullptr, nullptr);
     if (!window) {
         glfwTerminate();
         return EXIT_FAILURE;
     }
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);
+    glfwSwapInterval(capturing ? 0 : 1);   // captures run as fast as they can
     glfwSetDropCallback(window, [](GLFWwindow*, int count, const char** paths) {
         if (count > 0) g_droppedFile = paths[0];
     });
@@ -149,35 +164,52 @@ int main(int argc, char** argv)
     if (!loadIblPrograms(iblPrograms)) return EXIT_FAILURE;
     const GLuint brdfLut = createBrdfLut(iblPrograms);
     Environment environment;
-    if (!loadEnvironment(ASSET_DIR "environments/Cannon_Exterior.hdr", iblPrograms, environment)) return EXIT_FAILURE;
+    const std::string startEnvironment =
+        options.environmentPath.empty() ? ASSET_DIR "environments/Cannon_Exterior.hdr" : options.environmentPath;
+    if (!loadEnvironment(startEnvironment, iblPrograms, environment)) return EXIT_FAILURE;
     Environment furnace = createUniformEnvironment(glm::vec3(1.0f), iblPrograms);
     EnvironmentSettings envSettings;
+    envSettings.backgroundBlur = options.backgroundBlur;
+    envSettings.showBackground = options.showBackground;
 
     GLuint emptyVao = 0;   // core profile needs a VAO bound for every draw, even one with no vertex inputs
     glCreateVertexArrays(1, &emptyVao);
 
+    // The render size is the window's size, unless --size fixed it so captures come out the same every time.
+    auto renderSize = [&](int& width, int& height) {
+        if (options.sizeGiven) {
+            width = options.width;
+            height = options.height;
+        } else {
+            glfwGetFramebufferSize(window, &width, &height);
+        }
+    };
     int width = 0, height = 0;
-    glfwGetFramebufferSize(window, &width, &height);
+    renderSize(width, height);
 
     OrbitCamera camera;
     Lights lights;
     Model model;
-    const std::string startModel = argc > 1 ? argv[1] : ASSET_DIR "models/DamagedHelmet.glb";
+    const std::string startModel = options.modelPath.empty() ? ASSET_DIR "models/DamagedHelmet.glb" : options.modelPath;
     if (!openModel(startModel, model, camera, lights, float(width) / float(height))) return EXIT_FAILURE;
+    camera.applySampleViewerOffsets(options.yawDegrees, options.pitchDegrees, options.distance);
 
-    bool vsync = true;
-    int debugView = 0;
-    HdrTarget hdr;
-    int toneMapper = 0;
-    float exposureEV = 0.0f;
+    RenderTarget hdr, display;
+    int debugView = options.view;
+    int toneMapper = options.toneMapper;
+    float exposureEV = options.exposureEV;
+    bool vsync = !capturing;
+    bool screenshotRequested = false;
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        glfwGetFramebufferSize(window, &width, &height);
-        if (width == 0 || height == 0) {   // minimised
+        int windowW = 0, windowH = 0;
+        glfwGetFramebufferSize(window, &windowW, &windowH);
+        if (windowW == 0 || windowH == 0) {
             glfwWaitEvents();
             continue;
         }
+        renderSize(width, height);
         const float aspect = float(width) / float(height);
         if (!g_droppedFile.empty()) {
             if (endsWith(g_droppedFile, ".hdr")) loadEnvironment(g_droppedFile, iblPrograms, environment);
@@ -212,6 +244,9 @@ int main(int argc, char** argv)
         ImGui::Combo("View", &debugView,
                      "Lit\0Base colour\0Metallic\0Roughness\0Normal\0Occlusion\0Emissive\0UV\0"
                      "Diffuse light (IBL)\0Specular light (IBL)\0Sun and point light\0");
+        if (ImGui::Button("Save screenshot (F12)") || ImGui::IsKeyPressed(ImGuiKey_F12, false)) screenshotRequested = true;
+        ImGui::SameLine();
+        ImGui::TextDisabled("%d x %d", width, height);
         ImGui::SeparatorText("Camera");
         if (ImGui::Button("Reset view")) camera.frame(model.viewBoundsMin, model.viewBoundsMax, aspect);
         ImGui::SliderFloat("Exposure (EV)", &exposureEV, -6.0f, 6.0f, "%.1f");
@@ -239,7 +274,7 @@ int main(int argc, char** argv)
         ImGui::End();
 
         // ---- Scene pass: draw the model into the HDR target in linear light ----
-        resizeHdrTarget(hdr, width, height);
+        resizeRenderTarget(hdr, width, height, GL_RGBA16F, true, "HDR");
         glBindFramebuffer(GL_FRAMEBUFFER, hdr.fbo);
         glViewport(0, 0, width, height);
         const float clearColor[4] = {0.02f, 0.02f, 0.025f, 1.0f};
@@ -321,9 +356,11 @@ int main(int argc, char** argv)
         }
         glPopDebugGroup();
 
-        // ---- Tone-map pass: HDR target -> screen ----
+        // ---- Tone-map pass: HDR target -> display target (8-bit, ready to show or save) ----
         glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, -1, "Tone map");
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        resizeRenderTarget(display, width, height, GL_RGBA8, false, "Display");
+        glBindFramebuffer(GL_FRAMEBUFFER, display.fbo);
+        glViewport(0, 0, width, height);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glUseProgram(toneMapProgram);
@@ -338,6 +375,27 @@ int main(int argc, char** argv)
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glPopDebugGroup();
 
+        // ---- Captures: read the display target, which holds exactly what is shown, without the UI ----
+        if (!options.screenshotPath.empty()) {
+            saveScreenshot(display.color, width, height, options.screenshotPath);
+            glfwSetWindowShouldClose(window, GLFW_TRUE);
+        }
+        if (screenshotRequested) {
+            saveScreenshot(display.color, width, height, timestampedScreenshotPath());
+            screenshotRequested = false;
+        }
+
+        // ---- Present: copy the display target into the window, scaled to fit with bars if the shapes differ ----
+        const float scale = std::min(float(windowW) / float(width), float(windowH) / float(height));
+        const int shownW = int(float(width) * scale), shownH = int(float(height) * scale);
+        const int x0 = (windowW - shownW) / 2, y0 = (windowH - shownH) / 2;
+        const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, windowW, windowH);
+        glClearNamedFramebufferfv(0, GL_COLOR, 0, black);
+        glBlitNamedFramebuffer(display.fbo, 0, 0, 0, width, height, x0, y0, x0 + shownW, y0 + shownH,
+                               GL_COLOR_BUFFER_BIT, GL_LINEAR);
+
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window);
@@ -349,7 +407,8 @@ int main(int argc, char** argv)
     destroyIblPrograms(iblPrograms);
     glDeleteTextures(1, &brdfLut);
     glDeleteProgram(backgroundProgram);
-    destroyHdrTarget(hdr);
+    destroyRenderTarget(hdr);
+    destroyRenderTarget(display);
     glDeleteVertexArrays(1, &emptyVao);
     glDeleteProgram(toneMapProgram);
     glDeleteProgram(pbrProgram);
