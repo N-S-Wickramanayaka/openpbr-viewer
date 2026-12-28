@@ -59,6 +59,7 @@ static std::string g_droppedFile;   // set when a file is dragged onto the windo
 
 // Light settings shown in the UI. Positions scale with the model so any glTF gets sensible defaults.
 struct Lights {
+    bool enabled = false;   // off by default: the environment lights the scene, as in the Khronos Sample Viewer
     float sunAzimuth = glm::radians(45.0f);
     float sunElevation = glm::radians(50.0f);
     glm::vec3 sunColor{1.0f};
@@ -66,13 +67,14 @@ struct Lights {
     glm::vec3 pointPosition{2.0f, 1.5f, 2.0f};
     glm::vec3 pointColor{1.0f, 0.85f, 0.7f};
     float pointIntensity = 10.0f;
-    float ambient = 0.3f;
 };
 
 struct EnvironmentSettings {
     float rotationDegrees = 90.0f;   // 90 puts the panorama's centre at +Z, matching the Khronos Sample Viewer
     float intensity = 1.0f;
     bool showBackground = true;
+    float backgroundBlur = 0.0f;
+    bool furnaceTest = false;
 };
 
 static bool endsWith(const std::string& text, const std::string& suffix)
@@ -81,7 +83,7 @@ static bool endsWith(const std::string& text, const std::string& suffix)
 }
 
 // Loads a model and, only if that worked, replaces the current one and frames the camera on it.
-static bool openModel(const std::string& path, Model& model, OrbitCamera& camera, Lights& lights)
+static bool openModel(const std::string& path, Model& model, OrbitCamera& camera, Lights& lights, float aspect)
 {
     Model loaded;
     if (!loadModel(path, loaded)) {
@@ -93,7 +95,7 @@ static bool openModel(const std::string& path, Model& model, OrbitCamera& camera
 
     const glm::vec3 center = 0.5f * (model.boundsMin + model.boundsMax);
     const float radius = 0.5f * glm::length(model.boundsMax - model.boundsMin);
-    camera.frame(center, radius);
+    camera.frame(model.viewBoundsMin, model.viewBoundsMax, aspect);
     lights.pointPosition = center + radius * glm::vec3(1.2f, 1.0f, 1.2f);
     lights.pointIntensity = 3.0f * glm::dot(lights.pointPosition - center, lights.pointPosition - center);
     return true;
@@ -145,18 +147,23 @@ int main(int argc, char** argv)
 
     IblPrograms iblPrograms;
     if (!loadIblPrograms(iblPrograms)) return EXIT_FAILURE;
+    const GLuint brdfLut = createBrdfLut(iblPrograms);
     Environment environment;
     if (!loadEnvironment(ASSET_DIR "environments/Cannon_Exterior.hdr", iblPrograms, environment)) return EXIT_FAILURE;
+    Environment furnace = createUniformEnvironment(glm::vec3(1.0f), iblPrograms);
     EnvironmentSettings envSettings;
 
     GLuint emptyVao = 0;   // core profile needs a VAO bound for every draw, even one with no vertex inputs
     glCreateVertexArrays(1, &emptyVao);
 
+    int width = 0, height = 0;
+    glfwGetFramebufferSize(window, &width, &height);
+
     OrbitCamera camera;
     Lights lights;
     Model model;
     const std::string startModel = argc > 1 ? argv[1] : ASSET_DIR "models/DamagedHelmet.glb";
-    if (!openModel(startModel, model, camera, lights)) return EXIT_FAILURE;
+    if (!openModel(startModel, model, camera, lights, float(width) / float(height))) return EXIT_FAILURE;
 
     bool vsync = true;
     int debugView = 0;
@@ -166,15 +173,15 @@ int main(int argc, char** argv)
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        int width = 0, height = 0;
         glfwGetFramebufferSize(window, &width, &height);
         if (width == 0 || height == 0) {   // minimised
             glfwWaitEvents();
             continue;
         }
+        const float aspect = float(width) / float(height);
         if (!g_droppedFile.empty()) {
             if (endsWith(g_droppedFile, ".hdr")) loadEnvironment(g_droppedFile, iblPrograms, environment);
-            else openModel(g_droppedFile, model, camera, lights);
+            else openModel(g_droppedFile, model, camera, lights, aspect);
             g_droppedFile.clear();
         }
 
@@ -197,12 +204,16 @@ int main(int argc, char** argv)
         ImGui::Text("%.1f fps (%.2f ms)", io.Framerate, 1000.0f / io.Framerate);
         if (ImGui::Checkbox("VSync", &vsync)) glfwSwapInterval(vsync ? 1 : 0);
         ImGui::TextDisabled("Drop a .glb, .gltf or .hdr file on the window to open it");
-        if (ImGui::Button("DamagedHelmet")) openModel(ASSET_DIR "models/DamagedHelmet.glb", model, camera, lights);
+        if (ImGui::Button("DamagedHelmet"))
+            openModel(ASSET_DIR "models/DamagedHelmet.glb", model, camera, lights, aspect);
         ImGui::SameLine();
         if (ImGui::Button("MetalRoughSpheres"))
-            openModel(ASSET_DIR "models/MetalRoughSpheres.glb", model, camera, lights);
-        ImGui::Combo("View", &debugView, "Lit\0Base colour\0Metallic\0Roughness\0Normal\0Occlusion\0Emissive\0UV\0");
+            openModel(ASSET_DIR "models/MetalRoughSpheres.glb", model, camera, lights, aspect);
+        ImGui::Combo("View", &debugView,
+                     "Lit\0Base colour\0Metallic\0Roughness\0Normal\0Occlusion\0Emissive\0UV\0"
+                     "Diffuse light (IBL)\0Specular light (IBL)\0Sun and point light\0");
         ImGui::SeparatorText("Camera");
+        if (ImGui::Button("Reset view")) camera.frame(model.viewBoundsMin, model.viewBoundsMax, aspect);
         ImGui::SliderFloat("Exposure (EV)", &exposureEV, -6.0f, 6.0f, "%.1f");
         ImGui::Combo("Tone mapper", &toneMapper, "Khronos PBR Neutral\0ACES (Narkowicz)\0None (clamp)\0");
         ImGui::SeparatorText("Environment");
@@ -213,7 +224,11 @@ int main(int argc, char** argv)
         ImGui::SliderFloat("Rotation", &envSettings.rotationDegrees, -180.0f, 180.0f, "%.0f deg");
         ImGui::SliderFloat("Intensity", &envSettings.intensity, 0.0f, 4.0f);
         ImGui::Checkbox("Background", &envSettings.showBackground);
+        ImGui::SameLine();
+        ImGui::SliderFloat("Blur", &envSettings.backgroundBlur, 0.0f, 1.0f);
+        ImGui::Checkbox("White furnace test", &envSettings.furnaceTest);
         ImGui::SeparatorText("Lights");
+        ImGui::Checkbox("Sun and point light", &lights.enabled);
         ImGui::SliderAngle("Sun azimuth", &lights.sunAzimuth, -180.0f, 180.0f);
         ImGui::SliderAngle("Sun elevation", &lights.sunElevation, -90.0f, 90.0f);
         ImGui::ColorEdit3("Sun colour", &lights.sunColor.x);
@@ -221,7 +236,6 @@ int main(int argc, char** argv)
         ImGui::DragFloat3("Point position", &lights.pointPosition.x, 0.05f);
         ImGui::ColorEdit3("Point colour", &lights.pointColor.x);
         ImGui::DragFloat("Point intensity", &lights.pointIntensity, 0.1f, 0.0f, 10000.0f);
-        ImGui::DragFloat("Ambient", &lights.ambient, 0.005f, 0.0f, 10.0f);
         ImGui::End();
 
         // ---- Scene pass: draw the model into the HDR target in linear light ----
@@ -236,7 +250,7 @@ int main(int argc, char** argv)
 
         glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, -1, "Scene");
         glUseProgram(pbrProgram);
-        const glm::mat4 viewProj = camera.projection(float(width) / float(height)) * camera.view();
+        const glm::mat4 viewProj = camera.projection(aspect) * camera.view();
         const glm::mat3 envRotation =
         glm::mat3(glm::rotate(glm::mat4(1.0f), glm::radians(envSettings.rotationDegrees), glm::vec3(0, 1, 0)));
         glProgramUniformMatrix4fv(pbrProgram, 0, 1, GL_FALSE, glm::value_ptr(viewProj));
@@ -245,10 +259,21 @@ int main(int argc, char** argv)
                                std::cos(lights.sunElevation) * std::cos(lights.sunAzimuth));
         glProgramUniform3fv(pbrProgram, 10, 1, glm::value_ptr(camera.position()));
         glProgramUniform3fv(pbrProgram, 11, 1, glm::value_ptr(sunDir));
-        glProgramUniform3fv(pbrProgram, 12, 1, glm::value_ptr(lights.sunColor * lights.sunIntensity));
+        const bool lightsOn = lights.enabled && !envSettings.furnaceTest;
+        const float lightScale = lightsOn ? 1.0f : 0.0f;
+        glProgramUniform3fv(pbrProgram, 12, 1, glm::value_ptr(lights.sunColor * lights.sunIntensity * lightScale));
         glProgramUniform3fv(pbrProgram, 13, 1, glm::value_ptr(lights.pointPosition));
-        glProgramUniform3fv(pbrProgram, 14, 1, glm::value_ptr(lights.pointColor * lights.pointIntensity));
-        glProgramUniform3fv(pbrProgram, 15, 1, glm::value_ptr(glm::vec3(lights.ambient)));
+        glProgramUniform3fv(pbrProgram, 14, 1, glm::value_ptr(lights.pointColor * lights.pointIntensity * lightScale));
+
+        const Environment& env = envSettings.furnaceTest ? furnace : environment;
+        const float envIntensity = envSettings.furnaceTest ? 1.0f : envSettings.intensity;
+        glProgramUniform1f(pbrProgram, 15, envIntensity);
+        glProgramUniformMatrix3fv(pbrProgram, 16, 1, GL_FALSE, glm::value_ptr(envRotation));
+        glProgramUniform1i(pbrProgram, 17, env.prefilteredMips);
+        glProgramUniform1i(pbrProgram, 18, envSettings.furnaceTest ? 1 : 0);
+        glBindTextureUnit(5, env.irradiance);
+        glBindTextureUnit(6, env.prefiltered);
+        glBindTextureUnit(7, brdfLut);
 
         for (const Draw& draw : model.draws) {
             const Primitive& prim = model.primitives[draw.primitive];
@@ -275,14 +300,17 @@ int main(int argc, char** argv)
         }
 
         // Background: drawn last, on the far plane, so it only fills pixels the model left empty.
-        if (debugView == 0 && envSettings.showBackground) {
+        if (debugView == 0 && (envSettings.showBackground || envSettings.furnaceTest)) {
             const glm::mat4 viewRotation = glm::mat4(glm::mat3(camera.view()));   // no translation: the sky is infinitely far
-            const glm::mat4 invViewRotProj = glm::inverse(camera.projection(float(width) / float(height)) * viewRotation);
+            const glm::mat4 invViewRotProj = glm::inverse(camera.projection(aspect) * viewRotation);
             glUseProgram(backgroundProgram);
             glProgramUniformMatrix4fv(backgroundProgram, 0, 1, GL_FALSE, glm::value_ptr(invViewRotProj));
             glProgramUniformMatrix3fv(backgroundProgram, 1, 1, GL_FALSE, glm::value_ptr(envRotation));
-            glProgramUniform1f(backgroundProgram, 2, envSettings.intensity);
-            glBindTextureUnit(0, environment.cubemap);
+            glProgramUniform1f(backgroundProgram, 2, envIntensity);
+            glProgramUniform1f(backgroundProgram, 3, envSettings.furnaceTest ? 0.0f : envSettings.backgroundBlur);
+            glProgramUniform1i(backgroundProgram, 4, env.prefilteredMips);
+            glBindTextureUnit(0, env.cubemap);
+            glBindTextureUnit(1, env.prefiltered);
             glDisable(GL_CULL_FACE);
             glDepthFunc(GL_LEQUAL);    // the far plane has depth 1.0, equal to the cleared depth
             glDepthMask(GL_FALSE);
@@ -299,8 +327,9 @@ int main(int argc, char** argv)
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glUseProgram(toneMapProgram);
+        const bool lightView = debugView == 0 || debugView >= 8;    // light: exposure and tone mapping apply
         const bool colourView = debugView == 1 || debugView == 6;   // base colour and emissive are colours
-        const int mode = debugView == 0 ? 0 : (colourView ? 1 : 2);
+        const int mode = lightView ? 0 : (colourView ? 1 : 2);
         glProgramUniform1f(toneMapProgram, 0, std::exp2(exposureEV));
         glProgramUniform1i(toneMapProgram, 1, toneMapper);
         glProgramUniform1i(toneMapProgram, 2, mode);
@@ -316,7 +345,9 @@ int main(int argc, char** argv)
 
     destroyModel(model);
     destroyEnvironment(environment);
+    destroyEnvironment(furnace);
     destroyIblPrograms(iblPrograms);
+    glDeleteTextures(1, &brdfLut);
     glDeleteProgram(backgroundProgram);
     destroyHdrTarget(hdr);
     glDeleteVertexArrays(1, &emptyVao);

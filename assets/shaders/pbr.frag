@@ -10,6 +10,9 @@ layout(binding = 1) uniform sampler2D uMetallicRoughnessTex;  // linear: G = rou
 layout(binding = 2) uniform sampler2D uNormalTex;             // linear, tangent space
 layout(binding = 3) uniform sampler2D uOcclusionTex;          // linear: R = occlusion
 layout(binding = 4) uniform sampler2D uEmissiveTex;           // sRGB texture
+layout(binding = 5) uniform samplerCube uIrradianceMap;       // diffuse image-based lighting
+layout(binding = 6) uniform samplerCube uPrefilteredMap;      // specular image-based lighting, roughness per mip
+layout(binding = 7) uniform sampler2D uBrdfLut;               // split-sum scale (R) and bias (G)
 
 layout(location = 3) uniform vec4 uBaseColorFactor;
 layout(location = 4) uniform float uMetallicFactor;
@@ -24,7 +27,10 @@ layout(location = 11) uniform vec3 uSunDirection;    // unit vector from the sur
 layout(location = 12) uniform vec3 uSunIlluminance;  // colour x intensity
 layout(location = 13) uniform vec3 uPointPosition;
 layout(location = 14) uniform vec3 uPointIntensity;  // colour x intensity, falls off with 1 / distance^2
-layout(location = 15) uniform vec3 uAmbient;         // constant fill light; image-based lighting replaces it next week
+layout(location = 15) uniform float uEnvIntensity;
+layout(location = 16) uniform mat3 uEnvRotation;
+layout(location = 17) uniform int uPrefilteredMips;
+layout(location = 18) uniform int uFurnaceTest;      // 1 = every material becomes white and non-emissive
 
 out vec4 fragColor;
 
@@ -32,7 +38,8 @@ const float PI = 3.14159265359;
 
 // Debug views, in the same order as the ImGui combo
 const int VIEW_LIT = 0, VIEW_BASE_COLOR = 1, VIEW_METALLIC = 2, VIEW_ROUGHNESS = 3, VIEW_NORMAL = 4,
-          VIEW_OCCLUSION = 5, VIEW_EMISSIVE = 6, VIEW_UV = 7;
+          VIEW_OCCLUSION = 5, VIEW_EMISSIVE = 6, VIEW_UV = 7, VIEW_DIFFUSE_IBL = 8, VIEW_SPECULAR_IBL = 9,
+          VIEW_DIRECT = 10;
 
 // ---------- BRDF terms (glTF 2.0 specification, Appendix B) ----------
 
@@ -84,6 +91,41 @@ vec3 shadeLight(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 baseColor, float met
     return mix(dielectric, metal, metallic) * radiance * NdotL;
 }
 
+// ---------- Image-based lighting ----------
+
+// How much of the prefiltered environment a surface reflects, for reflectance f0 at normal incidence.
+// Split sum (Karis) with the multiple-scattering energy compensation of Fdez-Aguera, exactly as the Khronos
+// glTF Sample Renderer computes it: without the compensation, rough metals lose energy and look too dark.
+vec3 iblFresnel(float NdotV, float roughness, vec3 f0)
+{
+    vec2 ab = texture(uBrdfLut, vec2(NdotV, roughness)).rg;
+    vec3 fr = max(vec3(1.0 - roughness), f0) - f0;
+    vec3 kS = f0 + fr * pow(1.0 - NdotV, 5.0);
+    vec3 singleScatter = kS * ab.x + ab.y;
+
+    float missingEnergy = 1.0 - (ab.x + ab.y);
+    vec3 averageF = f0 + (1.0 - f0) / 21.0;
+    vec3 multiScatter = missingEnergy * singleScatter * averageF / (1.0 - averageF * missingEnergy);
+    return singleScatter + multiScatter;
+}
+
+// Light from the environment, returned as its diffuse and specular parts so each can be viewed on its own.
+// diffuse + specular is exactly mix(dielectric, metal, metallic) with
+//   dielectric = mix(diffuseLight x baseColor, specularLight, F_dielectric),  metal = F_metal x specularLight.
+void imageBasedLight(vec3 n, vec3 v, vec3 baseColor, float metallic, float roughness,
+                     out vec3 diffuse, out vec3 specular)
+{
+    float NdotV = clamp(dot(n, v), 0.0, 1.0);
+    vec3 r = reflect(-v, n);
+    vec3 diffuseLight = texture(uIrradianceMap, uEnvRotation * n).rgb;
+    vec3 specularLight = textureLod(uPrefilteredMap, uEnvRotation * r, roughness * float(uPrefilteredMips - 1)).rgb;
+
+    vec3 fDielectric = iblFresnel(NdotV, roughness, vec3(0.04));
+    vec3 fMetal = iblFresnel(NdotV, roughness, baseColor);
+    diffuse = (1.0 - metallic) * (1.0 - fDielectric) * diffuseLight * baseColor * uEnvIntensity;
+    specular = mix(fDielectric, fMetal, metallic) * specularLight * uEnvIntensity;
+}
+
 // ---------- Material inputs ----------
 
 vec3 shadingNormal()
@@ -107,6 +149,10 @@ void main()
     float occlusion = 1.0 + uOcclusionStrength * (texture(uOcclusionTex, vUV).r - 1.0);
     vec3 emissive = uEmissiveFactor * texture(uEmissiveTex, vUV).rgb;
     vec3 n = shadingNormal();
+    if (uFurnaceTest == 1) {
+        baseColor = vec4(1.0);
+        emissive = vec3(0.0);
+    }
 
     vec3 color;
     switch (uDebugView) {
@@ -117,22 +163,28 @@ void main()
     case VIEW_OCCLUSION:  color = vec3(occlusion); break;
     case VIEW_EMISSIVE:   color = emissive; break;
     case VIEW_UV:         color = vec3(fract(vUV), 0.0); break;
-    default: {
+    default: {   // Lit, and the three views of its light terms
         vec3 v = normalize(uCameraPos - vWorldPos);
         // Roughness 0 would make the GGX peak infinitely sharp for a point light, so clamp it slightly.
         float alpha = max(roughness, 0.045);
         alpha *= alpha;
 
-        color = shadeLight(n, v, uSunDirection, uSunIlluminance, baseColor.rgb, metallic, alpha);
-
+        vec3 direct = shadeLight(n, v, uSunDirection, uSunIlluminance, baseColor.rgb, metallic, alpha);
         vec3 toPoint = uPointPosition - vWorldPos;
         float distance2 = max(dot(toPoint, toPoint), 1e-4);
-        color += shadeLight(n, v, toPoint * inversesqrt(distance2), uPointIntensity / distance2,
-                            baseColor.rgb, metallic, alpha);
+        direct += shadeLight(n, v, toPoint * inversesqrt(distance2), uPointIntensity / distance2,
+                             baseColor.rgb, metallic, alpha);
 
-        // Crude stand-in for light bouncing in from the surroundings, dimmed by ambient occlusion.
-        color += uAmbient * baseColor.rgb * occlusion;
-        color += emissive;
+        // Light from the surroundings, dimmed where ambient occlusion says it cannot reach.
+        vec3 diffuseIbl, specularIbl;
+        imageBasedLight(n, v, baseColor.rgb, metallic, roughness, diffuseIbl, specularIbl);
+        diffuseIbl *= occlusion;
+        specularIbl *= occlusion;
+
+        if (uDebugView == VIEW_DIFFUSE_IBL) color = diffuseIbl;
+        else if (uDebugView == VIEW_SPECULAR_IBL) color = specularIbl;
+        else if (uDebugView == VIEW_DIRECT) color = direct;
+        else color = direct + diffuseIbl + specularIbl + emissive;
     } break;
     }
 

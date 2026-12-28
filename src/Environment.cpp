@@ -4,8 +4,17 @@
 #include <stb_image.h>   // the implementation is compiled in Texture.cpp
 
 #include <cstdio>
+#include <vector>
 
 namespace {
+
+constexpr int kIrradianceSize = 32;      // irradiance changes slowly with direction, so it can be tiny
+constexpr int kIrradianceSamples = 2048;
+constexpr int kPrefilteredSize = 256;
+constexpr int kPrefilteredMips = 5;      // 256 down to 16 pixels: roughness 0, 0.25, 0.5, 0.75, 1
+constexpr int kPrefilterSamples = 1024;
+constexpr int kBrdfLutSize = 256;
+constexpr int kBrdfLutSamples = 1024;
 
 int mipCount(int size)
 {
@@ -54,6 +63,26 @@ Environment buildFromEquirect(GLuint equirect, int equirectWidth, const IblProgr
     dispatchCube(env.cubemap, 0, size);
     glGenerateTextureMipmap(env.cubemap);   // blurred mips let the filters below use few samples without noise
 
+    // 2. Diffuse irradiance
+    env.irradiance = createCubemap(kIrradianceSize, 1, "Irradiance");
+    glUseProgram(programs.irradiance);
+    glBindTextureUnit(0, env.cubemap);
+    glProgramUniform1i(programs.irradiance, 0, kIrradianceSamples);
+    glProgramUniform1f(programs.irradiance, 1, float(size));
+    dispatchCube(env.irradiance, 0, kIrradianceSize);
+
+    // 3. Prefiltered specular: one roughness per mip level
+    env.prefilteredMips = kPrefilteredMips;
+    env.prefiltered = createCubemap(kPrefilteredSize, kPrefilteredMips, "Prefiltered specular");
+    glUseProgram(programs.prefilter);
+    glBindTextureUnit(0, env.cubemap);
+    glProgramUniform1i(programs.prefilter, 1, kPrefilterSamples);
+    glProgramUniform1f(programs.prefilter, 2, float(size));
+    for (int mip = 0; mip < kPrefilteredMips; ++mip) {
+        glProgramUniform1f(programs.prefilter, 0, float(mip) / float(kPrefilteredMips - 1));
+        dispatchCube(env.prefiltered, mip, kPrefilteredSize >> mip);
+    }
+
     return env;
 }
 
@@ -76,12 +105,18 @@ GLuint createEquirectTexture(const float* rgba, int width, int height)
 bool loadIblPrograms(IblPrograms& programs)
 {
     programs.equirectToCube = loadComputeProgram(ASSET_DIR "shaders/equirect_to_cube.comp");
-    return programs.equirectToCube != 0;
+    programs.irradiance = loadComputeProgram(ASSET_DIR "shaders/irradiance.comp");
+    programs.prefilter = loadComputeProgram(ASSET_DIR "shaders/prefilter.comp");
+    programs.brdfLut = loadComputeProgram(ASSET_DIR "shaders/brdf_lut.comp");
+    return programs.equirectToCube && programs.irradiance && programs.prefilter && programs.brdfLut;
 }
 
 void destroyIblPrograms(IblPrograms& programs)
 {
     glDeleteProgram(programs.equirectToCube);
+    glDeleteProgram(programs.irradiance);
+    glDeleteProgram(programs.prefilter);
+    glDeleteProgram(programs.brdfLut);
     programs = IblPrograms{};
 }
 
@@ -105,8 +140,43 @@ bool loadEnvironment(const std::string& hdrPath, const IblPrograms& programs, En
     return true;
 }
 
+Environment createUniformEnvironment(const glm::vec3& radiance, const IblPrograms& programs)
+{
+    std::vector<float> rgba(8 * 4 * 4);   // an 8 x 4 panorama of a single colour
+    for (std::size_t i = 0; i < rgba.size(); i += 4) {
+        rgba[i] = radiance.r;
+        rgba[i + 1] = radiance.g;
+        rgba[i + 2] = radiance.b;
+        rgba[i + 3] = 1.0f;
+    }
+    const GLuint equirect = createEquirectTexture(rgba.data(), 8, 4);
+    Environment env = buildFromEquirect(equirect, 8, programs);
+    glDeleteTextures(1, &equirect);
+    return env;
+}
+
 void destroyEnvironment(Environment& env)
 {
-    glDeleteTextures(1, &env.cubemap);   // zero names are ignored
+    const GLuint textures[3] = {env.cubemap, env.irradiance, env.prefiltered};
+    glDeleteTextures(3, textures);   // zero names are ignored
     env = Environment{};
+}
+
+GLuint createBrdfLut(const IblPrograms& programs)
+{
+    GLuint lut = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &lut);
+    glTextureStorage2D(lut, 1, GL_RG16F, kBrdfLutSize, kBrdfLutSize);
+    glTextureParameteri(lut, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTextureParameteri(lut, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(lut, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(lut, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glObjectLabel(GL_TEXTURE, lut, -1, "BRDF lookup table");
+
+    glUseProgram(programs.brdfLut);
+    glProgramUniform1i(programs.brdfLut, 0, kBrdfLutSamples);
+    glBindImageTexture(0, lut, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RG16F);
+    glDispatchCompute(kBrdfLutSize / 8, kBrdfLutSize / 8, 1);
+    glMemoryBarrier(GL_ALL_BARRIER_BITS);
+    return lut;
 }

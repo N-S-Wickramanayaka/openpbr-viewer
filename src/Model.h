@@ -47,6 +47,7 @@ struct Model {
     std::vector<Draw> draws;
     std::vector<GLuint> textures;   // every texture the model owns, for cleanup
     glm::vec3 boundsMin{0.0f}, boundsMax{0.0f};
+    glm::vec3 viewBoundsMin{0.0f}, viewBoundsMax{0.0f};   // what the camera frames: see loadModel
 };
 
 bool loadModel(const std::string& path, Model& model);   // .gltf or .glb

@@ -233,6 +233,7 @@ bool loadModel(const std::string& path, Model& model)
 
     // Every node that references a mesh draws it with the node's world matrix (parents included).
     glm::vec3 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
+    glm::vec3 viewLo = lo, viewHi = hi;
     for (cgltf_size n = 0; n < data->nodes_count; ++n) {
         const cgltf_node& node = data->nodes[n];
         if (!node.mesh) continue;
@@ -247,19 +248,32 @@ bool loadModel(const std::string& path, Model& model)
             for (cgltf_size a = 0; a < node.mesh->primitives[p].attributes_count; ++a) {
                 const cgltf_attribute& attr = node.mesh->primitives[p].attributes[a];
                 if (attr.type != cgltf_attribute_type_position || !attr.data->has_min || !attr.data->has_max) continue;
+                glm::vec3 boxLo(std::numeric_limits<float>::max()), boxHi(std::numeric_limits<float>::lowest());
                 for (int c = 0; c < 8; ++c) {
                     const glm::vec3 boxCorner((c & 1) ? attr.data->max[0] : attr.data->min[0],
                                               (c & 2) ? attr.data->max[1] : attr.data->min[1],
                                               (c & 4) ? attr.data->max[2] : attr.data->min[2]);
                     const glm::vec3 w = glm::vec3(world * glm::vec4(boxCorner, 1.0f));
-                    lo = glm::min(lo, w);
-                    hi = glm::max(hi, w);
+                    boxLo = glm::min(boxLo, w);
+                    boxHi = glm::max(boxHi, w);
                 }
+                lo = glm::min(lo, boxLo);
+                hi = glm::max(hi, boxHi);
+
+                // The Khronos Sample Viewer frames the cube around each primitive's bounding sphere, not the
+                // box itself. It leaves a margin and keeps the model on screen however it turns. Recorded
+                // separately so our camera can frame exactly the same way.
+                const glm::vec3 center = 0.5f * (boxLo + boxHi);
+                const float radius = glm::length(boxHi - center);
+                viewLo = glm::min(viewLo, center - radius);
+                viewHi = glm::max(viewHi, center + radius);
             }
         }
     }
     model.boundsMin = lo;
     model.boundsMax = hi;
+    model.viewBoundsMin = viewLo;
+    model.viewBoundsMax = viewHi;
 
     cgltf_free(data);
     std::printf("Loaded %s: %zu primitives, %zu materials, %zu draws\n", path.c_str(), model.primitives.size(),

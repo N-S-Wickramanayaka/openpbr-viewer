@@ -1,0 +1,31 @@
+#version 460 core
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform samplerCube uEnvironment;
+layout(binding = 0, rgba16f) writeonly uniform imageCube uIrradiance;
+
+layout(location = 0) uniform int uSampleCount;
+layout(location = 1) uniform float uEnvironmentSize;   // face size of uEnvironment's mip 0
+
+#include "ibl_common.glsl"
+
+// For each normal direction n: the average light over the hemisphere around n, weighted by cos(theta) / PI.
+// Multiplied by a base colour, that is exactly what a Lambertian (diffuse) surface reflects.
+void main()
+{
+    int size = imageSize(uIrradiance).x;
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (id.x >= size || id.y >= size) return;
+
+    vec3 n = cubeTexelDirection(id.z, id.xy, size);
+    mat3 basis = basisAround(n);
+
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < uSampleCount; ++i) {
+        vec3 l = sampleCosine(hammersley(uint(i), uint(uSampleCount)));
+        float pdf = l.z / PI;
+        float lod = sampleLod(pdf, uSampleCount, uEnvironmentSize);
+        sum += textureLod(uEnvironment, basis * l, lod).rgb;   // the cos / PI weight and the pdf cancel out
+    }
+    imageStore(uIrradiance, id, vec4(sum / float(uSampleCount), 1.0));
+}

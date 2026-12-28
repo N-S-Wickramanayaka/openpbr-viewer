@@ -1,0 +1,43 @@
+#version 460 core
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform samplerCube uEnvironment;
+layout(binding = 0, rgba16f) writeonly uniform imageCube uPrefiltered;   // bound to one mip level at a time
+
+layout(location = 0) uniform float uRoughness;          // perceptual roughness for this mip level
+layout(location = 1) uniform int uSampleCount;
+layout(location = 2) uniform float uEnvironmentSize;    // face size of uEnvironment's mip 0
+
+#include "ibl_common.glsl"
+
+// For each reflection direction: the environment blurred by the GGX lobe of one roughness.
+// Assumes the view direction equals the normal (n = v = r), the standard split-sum simplification.
+void main()
+{
+    int size = imageSize(uPrefiltered).x;
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (id.x >= size || id.y >= size) return;
+
+    vec3 n = cubeTexelDirection(id.z, id.xy, size);
+    if (uRoughness == 0.0) {   // a perfect mirror: no blur at all
+        imageStore(uPrefiltered, id, vec4(textureLod(uEnvironment, n, 0.0).rgb, 1.0));
+        return;
+    }
+
+    float alpha = uRoughness * uRoughness;
+    mat3 basis = basisAround(n);
+    vec3 sum = vec3(0.0);
+    float weight = 0.0;
+    for (int i = 0; i < uSampleCount; ++i) {
+        vec3 h = sampleGgx(hammersley(uint(i), uint(uSampleCount)), alpha);
+        vec3 l = reflect(vec3(0.0, 0.0, -1.0), h);   // local frame: n = v = +Z
+        float NdotL = l.z;
+        if (NdotL <= 0.0) continue;
+
+        float pdf = D_GGX(h.z, alpha) / 4.0;   // D * NdotH / (4 * VdotH), and VdotH = NdotH because v = n
+        float lod = sampleLod(pdf, uSampleCount, uEnvironmentSize);
+        sum += textureLod(uEnvironment, basis * l, lod).rgb * NdotL;
+        weight += NdotL;
+    }
+    imageStore(uPrefiltered, id, vec4(sum / max(weight, 1e-4), 1.0));
+}

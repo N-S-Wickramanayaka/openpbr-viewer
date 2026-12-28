@@ -1,0 +1,38 @@
+#version 460 core
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, rg16f) writeonly uniform image2D uLut;
+layout(location = 0) uniform int uSampleCount;
+
+#include "ibl_common.glsl"
+
+// Split-sum lookup table. x = NdotV, y = perceptual roughness. Under a uniform white environment the
+// specular reflection of a surface equals f0 * A + B; R stores A, G stores B. Same V term as pbr.frag.
+void main()
+{
+    ivec2 size = imageSize(uLut);
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (id.x >= size.x || id.y >= size.y) return;
+
+    float NdotV = (float(id.x) + 0.5) / float(size.x);
+    float roughness = (float(id.y) + 0.5) / float(size.y);
+    float alpha = roughness * roughness;
+    vec3 v = vec3(sqrt(1.0 - NdotV * NdotV), 0.0, NdotV);   // the normal is +Z
+
+    float a = 0.0, b = 0.0;
+    for (int i = 0; i < uSampleCount; ++i) {
+        vec3 h = sampleGgx(hammersley(uint(i), uint(uSampleCount)), alpha);
+        vec3 l = reflect(-v, h);
+        float NdotL = clamp(l.z, 0.0, 1.0);
+        float NdotH = clamp(h.z, 0.0, 1.0);
+        float VdotH = clamp(dot(v, h), 0.0, 1.0);
+        if (NdotL <= 0.0) continue;
+
+        // BRDF x cos / pdf with the Fresnel term taken out:  4 * V * NdotL * VdotH / NdotH
+        float g = 4.0 * V_SmithGGXCorrelated(NdotL, NdotV, alpha) * NdotL * VdotH / NdotH;
+        float fc = pow(1.0 - VdotH, 5.0);
+        a += (1.0 - fc) * g;
+        b += fc * g;
+    }
+    imageStore(uLut, id, vec4(a, b, 0.0, 0.0) / float(uSampleCount));
+}
