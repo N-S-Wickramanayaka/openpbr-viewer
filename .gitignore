@@ -9,4 +9,6 @@ CMakeUserPresets.json
 imgui.ini
 *.rdc
 screenshots/
+turntable/
+captures/
 

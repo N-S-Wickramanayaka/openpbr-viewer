@@ -3,6 +3,7 @@
 #include <GLFW/glfw3.h>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
 #include <imgui.h>
@@ -104,11 +105,19 @@ static bool openModel(const std::string& path, Model& model, OrbitCamera& camera
     return true;
 }
 
+// Turns the model about the vertical axis through its centre: for the turntable.
+static glm::mat4 spinMatrix(const Model& model, float angle)
+{
+    const glm::vec3 center = 0.5f * (model.boundsMin + model.boundsMax);
+    return glm::translate(glm::mat4(1.0f), center) * glm::rotate(glm::mat4(1.0f), angle, glm::vec3(0, 1, 0)) *
+           glm::translate(glm::mat4(1.0f), -center);
+}
+
 int main(int argc, char** argv)
 {
     Options options;
     if (!parseOptions(argc, argv, options)) return EXIT_FAILURE;
-    const bool capturing = !options.screenshotPath.empty();
+    const bool capturing = !options.screenshotPath.empty() || options.turntableFrames > 0;
 
     glfwSetErrorCallback([](int code, const char* text) { std::fprintf(stderr, "[GLFW %d] %s\n", code, text); });
     if (!glfwInit()) return EXIT_FAILURE;
@@ -199,7 +208,12 @@ int main(int argc, char** argv)
     int toneMapper = options.toneMapper;
     float exposureEV = options.exposureEV;
     bool vsync = !capturing;
+    bool spin = false;
+    float spinDegreesPerSecond = 30.0f;
+    float spinAngle = 0.0f;
+    int capturedFrames = 0;
     bool screenshotRequested = false;
+    double lastTime = glfwGetTime();
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -215,6 +229,15 @@ int main(int argc, char** argv)
             if (endsWith(g_droppedFile, ".hdr")) loadEnvironment(g_droppedFile, iblPrograms, environment);
             else openModel(g_droppedFile, model, camera, lights, aspect);
             g_droppedFile.clear();
+        }
+
+        const double now = glfwGetTime();
+        const float dt = float(now - lastTime);
+        lastTime = now;
+        if (options.turntableFrames > 0) {
+            spinAngle = glm::two_pi<float>() * float(capturedFrames) / float(options.turntableFrames);
+        } else if (spin) {
+            spinAngle = std::fmod(spinAngle + glm::radians(spinDegreesPerSecond) * dt, glm::two_pi<float>());
         }
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -249,6 +272,9 @@ int main(int argc, char** argv)
         ImGui::TextDisabled("%d x %d", width, height);
         ImGui::SeparatorText("Camera");
         if (ImGui::Button("Reset view")) camera.frame(model.viewBoundsMin, model.viewBoundsMax, aspect);
+        ImGui::SameLine();
+        ImGui::Checkbox("Spin model", &spin);
+        ImGui::SliderFloat("Spin speed", &spinDegreesPerSecond, -90.0f, 90.0f, "%.0f deg/s");
         ImGui::SliderFloat("Exposure (EV)", &exposureEV, -6.0f, 6.0f, "%.1f");
         ImGui::Combo("Tone mapper", &toneMapper, "Khronos PBR Neutral\0ACES (Narkowicz)\0None (clamp)\0");
         ImGui::SeparatorText("Environment");
@@ -310,12 +336,18 @@ int main(int argc, char** argv)
         glBindTextureUnit(6, env.prefiltered);
         glBindTextureUnit(7, brdfLut);
 
-        for (const Draw& draw : model.draws) {
+        const glm::mat4 spinTransform = spinMatrix(model, spinAngle);
+        auto materialOf = [&](const Draw& draw) -> const Material& {
+            const int index = model.primitives[draw.primitive].material;
+            return index >= 0 ? model.materials[index] : model.defaultMaterial;
+        };
+        auto drawPart = [&](const Draw& draw) {
             const Primitive& prim = model.primitives[draw.primitive];
-            const Material& mat = prim.material >= 0 ? model.materials[prim.material] : model.defaultMaterial;
-            const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(draw.world)));
+            const Material& mat = materialOf(draw);
+            const glm::mat4 world = spinTransform * draw.world;
+            const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(world)));
 
-            glProgramUniformMatrix4fv(pbrProgram, 1, 1, GL_FALSE, glm::value_ptr(draw.world));
+            glProgramUniformMatrix4fv(pbrProgram, 1, 1, GL_FALSE, glm::value_ptr(world));
             glProgramUniformMatrix3fv(pbrProgram, 2, 1, GL_FALSE, glm::value_ptr(normalMatrix));
             glProgramUniform4fv(pbrProgram, 3, 1, glm::value_ptr(mat.baseColorFactor));
             glProgramUniform1f(pbrProgram, 4, mat.metallicFactor);
@@ -323,6 +355,8 @@ int main(int argc, char** argv)
             glProgramUniform3fv(pbrProgram, 6, 1, glm::value_ptr(mat.emissiveFactor));
             glProgramUniform1f(pbrProgram, 7, mat.normalScale);
             glProgramUniform1f(pbrProgram, 8, mat.occlusionStrength);
+            glProgramUniform1i(pbrProgram, 19, static_cast<int>(mat.alphaMode));
+            glProgramUniform1f(pbrProgram, 20, mat.alphaCutoff);
 
             const GLuint textures[5] = {mat.baseColorTex, mat.metallicRoughnessTex, mat.normalTex, mat.occlusionTex,
                                         mat.emissiveTex};
@@ -332,9 +366,22 @@ int main(int argc, char** argv)
             else glEnable(GL_CULL_FACE);
             glBindVertexArray(prim.vao);
             glDrawElements(GL_TRIANGLES, prim.indexCount, GL_UNSIGNED_INT, nullptr);
+        };
+
+        // Opaque and cut-out (mask) parts first, in any order: the depth test sorts them out.
+        // Blended parts wait, with their distance from the camera, until everything behind them is drawn.
+        std::vector<std::pair<float, const Draw*>> blended;
+        for (const Draw& draw : model.draws) {
+            if (materialOf(draw).alphaMode == AlphaMode::Blend) {
+                const glm::vec4 center = camera.view() * spinTransform * draw.world *
+                                         glm::vec4(model.primitives[draw.primitive].center, 1.0f);
+                blended.emplace_back(-center.z, &draw);   // the camera looks down -z
+            } else {
+                drawPart(draw);
+            }
         }
 
-        // Background: drawn last, on the far plane, so it only fills pixels the model left empty.
+        // Background: drawn after the solid parts, on the far plane, so it only fills pixels they left empty.
         if (debugView == 0 && (envSettings.showBackground || envSettings.furnaceTest)) {
             const glm::mat4 viewRotation = glm::mat4(glm::mat3(camera.view()));   // no translation: the sky is infinitely far
             const glm::mat4 invViewRotProj = glm::inverse(camera.projection(aspect) * viewRotation);
@@ -353,6 +400,21 @@ int main(int argc, char** argv)
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glDepthMask(GL_TRUE);
             glDepthFunc(GL_LESS);
+        }
+
+        // Blended (see-through) parts last, furthest first, so each one blends over what is behind it.
+        // They are depth tested but do not write depth, so parts behind them stay visible. Sorting whole
+        // parts by their centres is approximate: parts that cross each other can still come out in the wrong
+        // order, which is the usual limit of sorted blending.
+        if (!blended.empty()) {
+            std::sort(blended.begin(), blended.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            glUseProgram(pbrProgram);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+            for (const auto& entry : blended) drawPart(*entry.second);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_BLEND);
         }
         glPopDebugGroup();
 
@@ -379,6 +441,12 @@ int main(int argc, char** argv)
         if (!options.screenshotPath.empty()) {
             saveScreenshot(display.color, width, height, options.screenshotPath);
             glfwSetWindowShouldClose(window, GLFW_TRUE);
+        }
+        if (options.turntableFrames > 0) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "/frame_%04d.png", capturedFrames);
+            saveScreenshot(display.color, width, height, options.turntableDir + name);
+            if (++capturedFrames == options.turntableFrames) glfwSetWindowShouldClose(window, GLFW_TRUE);
         }
         if (screenshotRequested) {
             saveScreenshot(display.color, width, height, timestampedScreenshotPath());

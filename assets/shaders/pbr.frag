@@ -31,6 +31,8 @@ layout(location = 15) uniform float uEnvIntensity;
 layout(location = 16) uniform mat3 uEnvRotation;
 layout(location = 17) uniform int uPrefilteredMips;
 layout(location = 18) uniform int uFurnaceTest;      // 1 = every material becomes white and non-emissive
+layout(location = 19) uniform int uAlphaMode;        // 0 opaque, 1 mask, 2 blend: the glTF alphaMode
+layout(location = 20) uniform float uAlphaCutoff;
 
 out vec4 fragColor;
 
@@ -40,6 +42,7 @@ const float PI = 3.14159265359;
 const int VIEW_LIT = 0, VIEW_BASE_COLOR = 1, VIEW_METALLIC = 2, VIEW_ROUGHNESS = 3, VIEW_NORMAL = 4,
           VIEW_OCCLUSION = 5, VIEW_EMISSIVE = 6, VIEW_UV = 7, VIEW_DIFFUSE_IBL = 8, VIEW_SPECULAR_IBL = 9,
           VIEW_DIRECT = 10;
+const int ALPHA_OPAQUE = 0, ALPHA_MASK = 1, ALPHA_BLEND = 2;
 
 // ---------- BRDF terms (glTF 2.0 specification, Appendix B) ----------
 
@@ -148,6 +151,8 @@ void main()
     float roughness = clamp(uRoughnessFactor * mr.g, 0.0, 1.0);
     float occlusion = 1.0 + uOcclusionStrength * (texture(uOcclusionTex, vUV).r - 1.0);
     vec3 emissive = uEmissiveFactor * texture(uEmissiveTex, vUV).rgb;
+    if (uAlphaMode == ALPHA_MASK && baseColor.a < uAlphaCutoff) discard;   // cut-outs: leaves, fences, labels
+    float alpha = uAlphaMode == ALPHA_BLEND ? baseColor.a : 1.0;           // opaque and mask ignore alpha
     vec3 n = shadingNormal();
     if (uFurnaceTest == 1) {
         baseColor = vec4(1.0);
@@ -188,5 +193,5 @@ void main()
     } break;
     }
 
-    fragColor = vec4(color, 1.0);   // linear light; the tone-map pass turns it into display values
+    fragColor = vec4(color, alpha);   // linear light; the tone-map pass turns it into display values
 }

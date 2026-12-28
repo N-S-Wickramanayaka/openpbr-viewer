@@ -26,7 +26,9 @@ void printUsage()
         "  --no-background       black background\n"
         "  --view NAME           lit, basecolor, metallic, roughness, normal, occlusion, emissive,\n"
         "                        uv, diffuse, specular or direct (default lit)\n"
-        "  --screenshot FILE     render one frame, save it as a PNG and quit\n");
+        "  --screenshot FILE     render one frame, save it as a PNG and quit\n"
+        "  --turntable N         save N frames of one full turn of the model and quit\n"
+        "  --turntable-dir DIR   where the turntable frames go (default: turntable)\n");
 }
 
 bool toFloat(const char* text, float& out)
@@ -82,6 +84,7 @@ bool parseOptions(int argc, char** argv, Options& options)
             return false;
         }
         const char* value = argv[++i];
+        float number = 0.0f;
         bool ok = true;
         if (std::strcmp(arg, "--env") == 0) {
             options.environmentPath = value;
@@ -107,6 +110,11 @@ bool parseOptions(int argc, char** argv, Options& options)
             ok = options.view >= 0;
         } else if (std::strcmp(arg, "--screenshot") == 0) {
             options.screenshotPath = value;
+        } else if (std::strcmp(arg, "--turntable") == 0) {
+            ok = toFloat(value, number) && number >= 1.0f;
+            options.turntableFrames = static_cast<int>(number);
+        } else if (std::strcmp(arg, "--turntable-dir") == 0) {
+            options.turntableDir = value;
         } else {
             std::fprintf(stderr, "Unknown option %s\n", arg);
             printUsage();

@@ -76,8 +76,11 @@ static bool loadPrimitive(const cgltf_primitive& prim, Primitive& out)
     if (!pos) return false;
 
     std::vector<Vertex> vertices(pos->count);
+    glm::vec3 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
     for (cgltf_size v = 0; v < pos->count; ++v) {
         cgltf_accessor_read_float(pos, v, glm::value_ptr(vertices[v].position), 3);
+        lo = glm::min(lo, vertices[v].position);
+        hi = glm::max(hi, vertices[v].position);
         if (nrm) cgltf_accessor_read_float(nrm, v, glm::value_ptr(vertices[v].normal), 3);
         if (uv) cgltf_accessor_read_float(uv, v, glm::value_ptr(vertices[v].uv), 2);
         if (tan) cgltf_accessor_read_float(tan, v, glm::value_ptr(vertices[v].tangent), 4);
@@ -118,6 +121,7 @@ static bool loadPrimitive(const cgltf_primitive& prim, Primitive& out)
     glVertexArrayAttribBinding(out.vao, 3, 0);
 
     out.indexCount = static_cast<GLsizei>(indices.size());
+    out.center = 0.5f * (lo + hi);
     return true;
 }
 
@@ -179,6 +183,9 @@ static Material loadMaterial(const cgltf_material& m, TextureCache& cache, Model
     if (m.normal_texture.texture) mat.normalScale = m.normal_texture.scale;
     if (m.occlusion_texture.texture) mat.occlusionStrength = m.occlusion_texture.scale;
     mat.doubleSided = m.double_sided;
+    if (m.alpha_mode == cgltf_alpha_mode_mask) mat.alphaMode = AlphaMode::Mask;
+    else if (m.alpha_mode == cgltf_alpha_mode_blend) mat.alphaMode = AlphaMode::Blend;
+    mat.alphaCutoff = m.alpha_cutoff;   // cgltf fills in the glTF default, 0.5
 
     // Fill empty slots: white leaves the factors unchanged, the flat normal leaves the surface normal unchanged.
     if (!mat.baseColorTex) mat.baseColorTex = white;

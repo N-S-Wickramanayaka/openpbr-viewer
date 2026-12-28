@@ -17,6 +17,8 @@ struct Options {
     bool showBackground = true;
     int view = 0;                  // index into the View list
     std::string screenshotPath;    // set: render one frame, save it, quit
+    int turntableFrames = 0;       // above 0: save this many frames of one full turn, then quit
+    std::string turntableDir = "turntable";
 };
 
 // Returns false after printing a message when the arguments are wrong or --help was given.
