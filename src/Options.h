@@ -15,6 +15,7 @@ struct Options {
     int toneMapper = 0;            // 0 Khronos PBR Neutral, 1 ACES, 2 none
     float backgroundBlur = 0.6f;   // the Sample Viewer's default
     bool showBackground = true;
+    bool matchKhronos = false;     // copy two shortcuts of the Khronos Sample Viewer: for comparisons only
     int view = 0;                  // index into the View list
     std::string screenshotPath;    // set: render one frame, save it, quit
     int turntableFrames = 0;       // above 0: save this many frames of one full turn, then quit

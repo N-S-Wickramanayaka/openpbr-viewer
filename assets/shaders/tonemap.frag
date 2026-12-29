@@ -5,6 +5,7 @@ layout(binding = 0) uniform sampler2D uHdr;
 layout(location = 0) uniform float uExposure;   // linear multiplier: 2^EV
 layout(location = 1) uniform int uToneMapper;   // 0 Khronos PBR Neutral, 1 ACES (Narkowicz fit), 2 clamp only
 layout(location = 2) uniform int uMode;         // 0 tone map + sRGB, 1 sRGB only, 2 raw values
+layout(location = 3) uniform int uGamma22;      // 1 = pow(1/2.2) instead of exact sRGB, as the Khronos Sample Viewer
 
 out vec4 fragColor;
 
@@ -53,7 +54,7 @@ void main()
         if (uToneMapper == 0) color = toneMapPbrNeutral(color);
         else if (uToneMapper == 1) color = toneMapAcesNarkowicz(color);
     }
-    if (uMode != 2) color = linearToSrgb(color);
+    if (uMode != 2) color = uGamma22 == 1 ? pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2)) : linearToSrgb(color);
 
     fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }

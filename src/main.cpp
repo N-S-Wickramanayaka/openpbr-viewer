@@ -391,6 +391,9 @@ int main(int argc, char** argv)
             glProgramUniform1f(backgroundProgram, 2, envIntensity);
             glProgramUniform1f(backgroundProgram, 3, envSettings.furnaceTest ? 0.0f : envSettings.backgroundBlur);
             glProgramUniform1i(backgroundProgram, 4, env.prefilteredMips);
+            const glm::vec3 backwards = glm::normalize(camera.position() - camera.target);
+            const glm::vec3 boxOffset = options.matchKhronos ? 0.1f * backwards : glm::vec3(0.0f);
+            glProgramUniform3fv(backgroundProgram, 5, 1, glm::value_ptr(boxOffset));
             glBindTextureUnit(0, env.cubemap);
             glBindTextureUnit(1, env.prefiltered);
             glDisable(GL_CULL_FACE);
@@ -432,6 +435,7 @@ int main(int argc, char** argv)
         glProgramUniform1f(toneMapProgram, 0, std::exp2(exposureEV));
         glProgramUniform1i(toneMapProgram, 1, toneMapper);
         glProgramUniform1i(toneMapProgram, 2, mode);
+        glProgramUniform1i(toneMapProgram, 3, options.matchKhronos ? 1 : 0);
         glBindTextureUnit(0, hdr.color);
         glBindVertexArray(emptyVao);
         glDrawArrays(GL_TRIANGLES, 0, 3);

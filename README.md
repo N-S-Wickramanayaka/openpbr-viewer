@@ -36,6 +36,26 @@ Measured over the whole frame, background included, with [tools/compare_images.p
 
 *Left to right: this viewer, the Sample Viewer, and the difference amplified 4 times.*
 
+### Where the difference comes from
+
+Much of the remaining difference comes from two shortcuts in the Sample Viewer:
+
+- **Display curve:** it encodes colours with `pow(color, 1/2.2)` instead of the exact sRGB curve, which makes dark surfaces slightly brighter.
+- **Sky box:** it draws the sky as a box two units wide with the camera slightly behind the centre, so the background looks about 10% too wide.
+
+This viewer does neither by default. The `--match-khronos` option copies both, to measure how much they account for:
+
+| Model | Mean difference: default | With `--match-khronos` | PSNR: default | With `--match-khronos` |
+| --- | --- | --- | --- | --- |
+| DamagedHelmet | 1.95 | 0.88 | 39.9 dB | 45.8 dB |
+| MetalRoughSpheres | 1.77 | 0.80 | 41.2 dB | 46.7 dB |
+| OrientationTest | 1.87 | 0.94 | 41.2 dB | 47.1 dB |
+| TextureCoordinateTest | 2.22 | 0.58 | 38.9 dB | 50.3 dB |
+| NormalTangentMirrorTest | 1.74 | 0.77 | 41.2 dB | 46.0 dB |
+| AlphaBlendModeTest | 1.95 | 0.97 | 38.7 dB | 41.0 dB |
+
+The mean difference falls by 50 to 74%, depending on the model.
+
 ## Build
 
 You need CMake 3.25 or newer, Ninja, Git, a C++20 compiler and a GPU with OpenGL 4.6. The first configure needs an internet connection: it downloads the libraries, test models and environments.
@@ -71,6 +91,9 @@ The examples below write `viewer` for the path to the program. `viewer --help` l
 
     # Save 300 frames of one full turn into turntable/
     viewer --size 3840x2160 --pitch 10 --distance -3 --turntable 300
+
+    # Copy the Sample Viewer's display curve and sky box, for comparisons only
+    viewer model.glb --size 1280x720 --match-khronos --screenshot matched.png
 
 To compare two images of the same size (needs `pip install pillow numpy`):
 

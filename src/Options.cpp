@@ -24,6 +24,7 @@ void printUsage()
         "  --tonemap NAME        neutral, aces or none (default neutral)\n"
         "  --blur X              background blur from 0 to 1 (default 0.6)\n"
         "  --no-background       black background\n"
+        "  --match-khronos       copy the Sample Viewer's gamma and background shortcuts, for comparisons\n"
         "  --view NAME           lit, basecolor, metallic, roughness, normal, occlusion, emissive,\n"
         "                        uv, diffuse, specular or direct (default lit)\n"
         "  --screenshot FILE     render one frame, save it as a PNG and quit\n"
@@ -69,6 +70,10 @@ bool parseOptions(int argc, char** argv, Options& options)
         if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) {
             printUsage();
             return false;
+        }
+        if (std::strcmp(arg, "--match-khronos") == 0) {
+            options.matchKhronos = true;
+            continue;
         }
         if (std::strcmp(arg, "--no-background") == 0) {
             options.showBackground = false;
