@@ -12,7 +12,9 @@ include(cmake/Assets.cmake)   # downloads the test models into assets/models
 add_executable(viewer
     src/main.cpp
     src/Environment.cpp
+    src/MaterialEditor.cpp
     src/Model.cpp
+    src/OpenPbrMaterial.cpp
     src/Options.cpp
     src/RenderTarget.cpp
     src/Screenshot.cpp

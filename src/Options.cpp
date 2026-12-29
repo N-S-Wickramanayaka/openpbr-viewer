@@ -17,6 +17,7 @@ void printUsage()
         "usage: viewer [model.glb] [options]\n"
         "  --env FILE.hdr        environment (default: Cannon_Exterior.hdr)\n"
         "  --size WxH            render size, e.g. 1280x720 (default: the window size)\n"
+        "  --set NAME=VALUE      an OpenPBR parameter, e.g. base_metalness=1 or base_color=0.9,0.6,0.3; can be repeated\n"
         "  --msaa N              samples per pixel for smooth edges: 1 (off), 2, 4 or 8 (default 4)\n"
         "  --yaw DEG             orbit around the model, as the Sample Viewer's yaw= parameter\n"
         "  --pitch DEG           orbit up or down, as its pitch= parameter\n"
@@ -98,6 +99,8 @@ bool parseOptions(int argc, char** argv, Options& options)
         } else if (std::strcmp(arg, "--size") == 0) {
             ok = toSize(value, options.width, options.height);
             options.sizeGiven = ok;
+        } else if (std::strcmp(arg, "--set") == 0) {
+            options.materialSettings.push_back(value);
         } else if (std::strcmp(arg, "--msaa") == 0) {
             ok = toFloat(value, number) && (number == 1.0f || number == 2.0f || number == 4.0f || number == 8.0f);
             options.samples = static_cast<int>(number);

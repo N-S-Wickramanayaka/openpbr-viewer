@@ -18,6 +18,7 @@
 
 #include "Camera.h"
 #include "Environment.h"
+#include "MaterialEditor.h"
 #include "Model.h"
 #include "Options.h"
 #include "RenderTarget.h"
@@ -207,6 +208,14 @@ int main(int argc, char** argv)
     Model model;
     const std::string startModel = options.modelPath.empty() ? ASSET_DIR "models/DamagedHelmet.glb" : options.modelPath;
     if (!openModel(startModel, model, camera, lights, float(width) / float(height))) return EXIT_FAILURE;
+    for (const std::string& setting : options.materialSettings) {
+        for (Material& material : model.materials)
+            if (!setParameter(material.openPbr, setting)) return EXIT_FAILURE;
+    }
+    GLuint materialBuffer = 0;   // every material's parameters, read by pbr.frag
+    glCreateBuffers(1, &materialBuffer);
+    glObjectLabel(GL_BUFFER, materialBuffer, -1, "Materials");
+    int selectedMaterial = 0;
     camera.applySampleViewerOffsets(options.yawDegrees, options.pitchDegrees, options.distance);
 
     RenderTarget hdr, display;
@@ -284,6 +293,8 @@ int main(int argc, char** argv)
         ImGui::SameLine();
         if (ImGui::Button("MetalRoughSpheres"))
             openModel(ASSET_DIR "models/MetalRoughSpheres.glb", model, camera, lights, aspect);
+        ImGui::SameLine();
+        if (ImGui::Button("Sphere")) openModel("sphere", model, camera, lights, aspect);
         ImGui::Combo("View", &debugView,
                      "Lit\0Base colour\0Metallic\0Roughness\0Normal\0Occlusion\0Emissive\0UV\0"
                      "Diffuse light (IBL)\0Specular light (IBL)\0Sun and point light\0");
@@ -321,6 +332,8 @@ int main(int argc, char** argv)
         ImGui::ColorEdit3("Point colour", &lights.pointColor.x);
         ImGui::DragFloat("Point intensity", &lights.pointIntensity, 0.1f, 0.0f, 10000.0f);
         ImGui::End();
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 20.0f, 20.0f), ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
+        drawMaterialEditor(model, selectedMaterial);
 
         // ---- Scene pass: draw the model into the HDR target in linear light ----
         resizeRenderTarget(hdr, width, height, samples, GL_RGBA16F, true, "HDR");
@@ -359,6 +372,13 @@ int main(int argc, char** argv)
         glBindTextureUnit(6, env.prefiltered);
         glBindTextureUnit(7, brdfLut);
 
+        // Send every material each frame: it is a few kilobytes at most, and edits show up at once.
+        // The glTF default material goes last, for the parts that name none.
+        std::vector<GpuMaterial> gpuMaterials;
+        for (const Material& material : model.materials) gpuMaterials.push_back(toGpu(material.openPbr));
+        gpuMaterials.push_back(toGpu(model.defaultMaterial.openPbr));
+        glNamedBufferData(materialBuffer, gpuMaterials.size() * sizeof(GpuMaterial), gpuMaterials.data(), GL_STREAM_DRAW);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, materialBuffer);
         const glm::mat4 spinTransform = spinMatrix(model, spinAngle);
         auto materialOf = [&](const Draw& draw) -> const Material& {
             const int index = model.primitives[draw.primitive].material;
@@ -372,10 +392,7 @@ int main(int argc, char** argv)
 
             glProgramUniformMatrix4fv(pbrProgram, 1, 1, GL_FALSE, glm::value_ptr(world));
             glProgramUniformMatrix3fv(pbrProgram, 2, 1, GL_FALSE, glm::value_ptr(normalMatrix));
-            glProgramUniform4fv(pbrProgram, 3, 1, glm::value_ptr(mat.baseColorFactor));
-            glProgramUniform1f(pbrProgram, 4, mat.metallicFactor);
-            glProgramUniform1f(pbrProgram, 5, mat.roughnessFactor);
-            glProgramUniform3fv(pbrProgram, 6, 1, glm::value_ptr(mat.emissiveFactor));
+            glProgramUniform1i(pbrProgram, 3, prim.material >= 0 ? prim.material : int(model.materials.size()));
             glProgramUniform1f(pbrProgram, 7, mat.normalScale);
             glProgramUniform1f(pbrProgram, 8, mat.occlusionStrength);
             glProgramUniform1i(pbrProgram, 19, static_cast<int>(mat.alphaMode));
@@ -504,6 +521,7 @@ int main(int argc, char** argv)
     glDeleteTextures(1, &brdfLut);
     destroyRenderTarget(hdr);
     destroyRenderTarget(display);
+    glDeleteBuffers(1, &materialBuffer);
     glDeleteVertexArrays(1, &emptyVao);
     for (LiveProgram* program : livePrograms) glDeleteProgram(program->id);
     ImGui_ImplOpenGL3_Shutdown();

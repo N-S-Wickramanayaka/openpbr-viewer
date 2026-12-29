@@ -5,8 +5,10 @@
 #include <cgltf.h>
 #include <mikktspace.h>
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -61,6 +63,32 @@ static void generateTangents(std::vector<Vertex>& vertices, std::vector<std::uin
 
 // ---------- Geometry ----------
 
+static void uploadPrimitive(const std::vector<Vertex>& vertices, const std::vector<std::uint32_t>& indices, Primitive& out)
+{
+    glCreateBuffers(1, &out.vbo);
+    glNamedBufferStorage(out.vbo, vertices.size() * sizeof(Vertex), vertices.data(), 0);
+    glCreateBuffers(1, &out.ebo);
+    glNamedBufferStorage(out.ebo, indices.size() * sizeof(std::uint32_t), indices.data(), 0);
+
+    glCreateVertexArrays(1, &out.vao);
+    glVertexArrayVertexBuffer(out.vao, 0, out.vbo, 0, sizeof(Vertex));
+    glVertexArrayElementBuffer(out.vao, out.ebo);
+    glEnableVertexArrayAttrib(out.vao, 0);
+    glVertexArrayAttribFormat(out.vao, 0, 3, GL_FLOAT, GL_FALSE, offsetof(Vertex, position));
+    glVertexArrayAttribBinding(out.vao, 0, 0);
+    glEnableVertexArrayAttrib(out.vao, 1);
+    glVertexArrayAttribFormat(out.vao, 1, 3, GL_FLOAT, GL_FALSE, offsetof(Vertex, normal));
+    glVertexArrayAttribBinding(out.vao, 1, 0);
+    glEnableVertexArrayAttrib(out.vao, 2);
+    glVertexArrayAttribFormat(out.vao, 2, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, uv));
+    glVertexArrayAttribBinding(out.vao, 2, 0);
+    glEnableVertexArrayAttrib(out.vao, 3);
+    glVertexArrayAttribFormat(out.vao, 3, 4, GL_FLOAT, GL_FALSE, offsetof(Vertex, tangent));
+    glVertexArrayAttribBinding(out.vao, 3, 0);
+
+    out.indexCount = static_cast<GLsizei>(indices.size());
+}
+
 static bool loadPrimitive(const cgltf_primitive& prim, Primitive& out)
 {
     if (prim.type != cgltf_primitive_type_triangles) return false;   // points and lines are skipped
@@ -99,28 +127,7 @@ static bool loadPrimitive(const cgltf_primitive& prim, Primitive& out)
     if (!nrm) std::fprintf(stderr, "Warning: a primitive has no normals; lighting on it will be wrong\n");
     if (!tan && nrm && uv) generateTangents(vertices, indices);
 
-    glCreateBuffers(1, &out.vbo);
-    glNamedBufferStorage(out.vbo, vertices.size() * sizeof(Vertex), vertices.data(), 0);
-    glCreateBuffers(1, &out.ebo);
-    glNamedBufferStorage(out.ebo, indices.size() * sizeof(std::uint32_t), indices.data(), 0);
-
-    glCreateVertexArrays(1, &out.vao);
-    glVertexArrayVertexBuffer(out.vao, 0, out.vbo, 0, sizeof(Vertex));
-    glVertexArrayElementBuffer(out.vao, out.ebo);
-    glEnableVertexArrayAttrib(out.vao, 0);
-    glVertexArrayAttribFormat(out.vao, 0, 3, GL_FLOAT, GL_FALSE, offsetof(Vertex, position));
-    glVertexArrayAttribBinding(out.vao, 0, 0);
-    glEnableVertexArrayAttrib(out.vao, 1);
-    glVertexArrayAttribFormat(out.vao, 1, 3, GL_FLOAT, GL_FALSE, offsetof(Vertex, normal));
-    glVertexArrayAttribBinding(out.vao, 1, 0);
-    glEnableVertexArrayAttrib(out.vao, 2);
-    glVertexArrayAttribFormat(out.vao, 2, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, uv));
-    glVertexArrayAttribBinding(out.vao, 2, 0);
-    glEnableVertexArrayAttrib(out.vao, 3);
-    glVertexArrayAttribFormat(out.vao, 3, 4, GL_FLOAT, GL_FALSE, offsetof(Vertex, tangent));
-    glVertexArrayAttribBinding(out.vao, 3, 0);
-
-    out.indexCount = static_cast<GLsizei>(indices.size());
+    uploadPrimitive(vertices, indices, out);
     out.center = 0.5f * (lo + hi);
     return true;
 }
@@ -165,18 +172,33 @@ static GLuint loadGltfTexture(const cgltf_texture_view& view, bool srgb, Texture
     return tex;
 }
 
+// What glTF says a material is when the file leaves everything out, written as an OpenPBR material.
+static OpenPbrMaterial gltfDefaults()
+{
+    OpenPbrMaterial openPbr;
+    openPbr.base_color = glm::vec3(1.0f);
+    openPbr.base_metalness = 1.0f;
+    openPbr.specular_roughness = 1.0f;
+    openPbr.emission_color = glm::vec3(0.0f);
+    openPbr.emission_luminance = 1.0f;   // our light has no real-world unit yet, so 1 rather than a number of nits
+    return openPbr;
+}
+
 static Material loadMaterial(const cgltf_material& m, TextureCache& cache, Model& model, GLuint white, GLuint flatNormal)
 {
     Material mat;
+    mat.name = m.name ? m.name : "Unnamed";
+    mat.openPbr = gltfDefaults();
     if (m.has_pbr_metallic_roughness) {
         const cgltf_pbr_metallic_roughness& pbr = m.pbr_metallic_roughness;
-        mat.baseColorFactor = glm::make_vec4(pbr.base_color_factor);
-        mat.metallicFactor = pbr.metallic_factor;
-        mat.roughnessFactor = pbr.roughness_factor;
+        mat.openPbr.base_color = glm::make_vec3(pbr.base_color_factor);
+        mat.openPbr.geometry_opacity = pbr.base_color_factor[3];
+        mat.openPbr.base_metalness = pbr.metallic_factor;
+        mat.openPbr.specular_roughness = pbr.roughness_factor;
         mat.baseColorTex = loadGltfTexture(pbr.base_color_texture, true, cache, model);
         mat.metallicRoughnessTex = loadGltfTexture(pbr.metallic_roughness_texture, false, cache, model);
     }
-    mat.emissiveFactor = glm::make_vec3(m.emissive_factor);
+    mat.openPbr.emission_color = glm::make_vec3(m.emissive_factor);
     mat.emissiveTex = loadGltfTexture(m.emissive_texture, true, cache, model);
     mat.normalTex = loadGltfTexture(m.normal_texture, false, cache, model);
     mat.occlusionTex = loadGltfTexture(m.occlusion_texture, false, cache, model);
@@ -198,8 +220,69 @@ static Material loadMaterial(const cgltf_material& m, TextureCache& cache, Model
 
 // ---------- Model ----------
 
+// Starts an empty model with the 1x1 textures that stand in for missing ones.
+static void startModel(Model& model, GLuint& white, GLuint& flatNormal)
+{
+    model = Model{};
+    white = createSolidTexture(255, 255, 255, 255, "Default white");
+    flatNormal = createSolidTexture(128, 128, 255, 255, "Default flat normal");
+    model.textures = {white, flatNormal};
+    model.defaultMaterial.name = "Default";
+    model.defaultMaterial.openPbr = gltfDefaults();
+    model.defaultMaterial.baseColorTex = model.defaultMaterial.metallicRoughnessTex = white;
+    model.defaultMaterial.occlusionTex = model.defaultMaterial.emissiveTex = white;
+    model.defaultMaterial.normalTex = flatNormal;
+}
+
+// A smooth sphere of radius 1 with one plain OpenPBR material: the clearest place to see what a parameter does.
+static void createSphere(Model& model)
+{
+    GLuint white = 0, flatNormal = 0;
+    startModel(model, white, flatNormal);
+
+    const int columns = 192, rows = 96;
+    std::vector<Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    for (int row = 0; row <= rows; ++row) {
+        for (int column = 0; column <= columns; ++column) {
+            const float u = float(column) / float(columns), v = float(row) / float(rows);
+            const float around = glm::two_pi<float>() * u, down = glm::pi<float>() * v;
+            Vertex vertex;
+            vertex.normal = glm::vec3(std::sin(down) * std::sin(around), std::cos(down), std::sin(down) * std::cos(around));
+            vertex.position = vertex.normal;
+            vertex.uv = glm::vec2(u, v);
+            vertex.tangent = glm::vec4(std::cos(around), 0.0f, -std::sin(around), 1.0f);   // along the equator
+            vertices.push_back(vertex);
+        }
+    }
+    for (int row = 0; row < rows; ++row) {
+        for (int column = 0; column < columns; ++column) {
+            const std::uint32_t a = row * (columns + 1) + column, b = a + columns + 1;
+            for (const std::uint32_t i : {a, b, a + 1, a + 1, b, b + 1}) indices.push_back(i);
+        }
+    }
+
+    Material material = model.defaultMaterial;   // for its 1x1 textures
+    material.name = "Sphere";
+    material.openPbr = OpenPbrMaterial{};
+    model.materials.push_back(material);
+    Primitive sphere;
+    sphere.material = 0;
+    uploadPrimitive(vertices, indices, sphere);
+    model.primitives.push_back(sphere);
+    model.draws.push_back({glm::mat4(1.0f), 0});
+    model.boundsMin = glm::vec3(-1.0f);
+    model.boundsMax = glm::vec3(1.0f);
+    model.viewBoundsMin = glm::vec3(-1.25f);   // leaves a margin around the sphere
+    model.viewBoundsMax = glm::vec3(1.25f);
+}
+
 bool loadModel(const std::string& path, Model& model)
 {
+    if (path == "sphere") {
+        createSphere(model);
+        return true;
+    }
     cgltf_options options{};
     cgltf_data* data = nullptr;
     if (cgltf_parse_file(&options, path.c_str(), &data) != cgltf_result_success) {
@@ -212,13 +295,8 @@ bool loadModel(const std::string& path, Model& model)
         return false;
     }
 
-    model = Model{};
-        const GLuint white = createSolidTexture(255, 255, 255, 255, "Default white");
-    const GLuint flatNormal = createSolidTexture(128, 128, 255, 255, "Default flat normal");
-    model.textures = {white, flatNormal};
-    model.defaultMaterial.baseColorTex = model.defaultMaterial.metallicRoughnessTex = white;
-    model.defaultMaterial.occlusionTex = model.defaultMaterial.emissiveTex = white;
-    model.defaultMaterial.normalTex = flatNormal;
+    GLuint white = 0, flatNormal = 0;
+    startModel(model, white, flatNormal);
 
     TextureCache cache;
     cache.folder = path.substr(0, path.find_last_of("/\\") + 1);

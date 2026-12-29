@@ -16,10 +16,24 @@ layout(binding = 5) uniform samplerCube uIrradianceMap;       // diffuse image-b
 layout(binding = 6) uniform samplerCube uPrefilteredMap;      // specular image-based lighting, roughness per mip
 layout(binding = 7) uniform sampler2D uBrdfLut;               // split-sum scale (R) and bias (G)
 
-layout(location = 3) uniform vec4 uBaseColorFactor;
-layout(location = 4) uniform float uMetallicFactor;
-layout(location = 5) uniform float uRoughnessFactor;
-layout(location = 6) uniform vec3 uEmissiveFactor;
+// The OpenPBR parameters of every material in the model. Same layout as GpuMaterial in OpenPbrMaterial.h.
+struct Material {
+    vec3 base_color;
+    float base_weight;
+    vec3 specular_color;
+    float specular_weight;
+    vec3 emission_color;
+    float emission_luminance;
+    float base_metalness;
+    float base_diffuse_roughness;
+    float specular_roughness;
+    float specular_roughness_anisotropy;
+    float specular_ior;
+    float geometry_opacity;
+};
+layout(std430, binding = 0) readonly buffer Materials { Material materials[]; };
+
+layout(location = 3) uniform int uMaterial;   // which of them this draw uses
 layout(location = 7) uniform float uNormalScale;
 layout(location = 8) uniform float uOcclusionStrength;
 layout(location = 9) uniform int uDebugView;
@@ -147,12 +161,13 @@ vec3 shadingNormal()
 
 void main()
 {
-    vec4 baseColor = uBaseColorFactor * texture(uBaseColorTex, vUV);
+    Material m = materials[uMaterial];
+    vec4 baseColor = vec4(m.base_weight * m.base_color, m.geometry_opacity) * texture(uBaseColorTex, vUV);
     vec4 mr = texture(uMetallicRoughnessTex, vUV);
-    float metallic = clamp(uMetallicFactor * mr.b, 0.0, 1.0);
-    float roughness = clamp(uRoughnessFactor * mr.g, 0.0, 1.0);
+    float metallic = clamp(m.base_metalness * mr.b, 0.0, 1.0);
+    float roughness = clamp(m.specular_roughness * mr.g, 0.0, 1.0);
     float occlusion = 1.0 + uOcclusionStrength * (texture(uOcclusionTex, vUV).r - 1.0);
-    vec3 emissive = uEmissiveFactor * texture(uEmissiveTex, vUV).rgb;
+    vec3 emissive = m.emission_luminance * m.emission_color * texture(uEmissiveTex, vUV).rgb;
     float alpha = uAlphaMode == ALPHA_BLEND ? baseColor.a : 1.0;           // opaque and mask ignore alpha
     gl_SampleMask[0] = ~0;                                                 // cover every sample of the pixel ...
     if (uAlphaMode == ALPHA_MASK) {
@@ -160,7 +175,7 @@ void main()
         // own edges are smoothed by the GPU, but an edge drawn in a texture is up to us.
         int covered = 0;
         for (int i = 0; i < gl_NumSamples; ++i) {
-            float a = uBaseColorFactor.a * texture(uBaseColorTex, interpolateAtSample(vUV, i)).a;
+            float a = m.geometry_opacity * texture(uBaseColorTex, interpolateAtSample(vUV, i)).a;
             if (a >= uAlphaCutoff) covered |= 1 << i;
         }
         if (covered == 0) discard;

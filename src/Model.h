@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "OpenPbrMaterial.h"
+
 struct Vertex {
     glm::vec3 position{0.0f};
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
@@ -15,13 +17,11 @@ struct Vertex {
 // How a material's base colour alpha is used (glTF alphaMode)
 enum class AlphaMode { Opaque, Mask, Blend };
 
-// glTF metal/rough material. Every texture slot always holds a valid texture (a 1x1 default when the
-// file has none), so the shader never needs to branch on "has texture".
+// An OpenPBR material plus what glTF adds around it. Every texture slot always holds a valid texture (a 1x1
+// default when the file has none), so the shader never needs to branch on "has texture".
 struct Material {
-    glm::vec4 baseColorFactor{1.0f};
-    float metallicFactor = 1.0f;
-    float roughnessFactor = 1.0f;
-    glm::vec3 emissiveFactor{0.0f};
+    std::string name;
+    OpenPbrMaterial openPbr;
     float normalScale = 1.0f;
     float occlusionStrength = 1.0f;
     bool doubleSided = false;
@@ -56,5 +56,5 @@ struct Model {
     glm::vec3 viewBoundsMin{0.0f}, viewBoundsMax{0.0f};   // what the camera frames: see loadModel
 };
 
-bool loadModel(const std::string& path, Model& model);   // .gltf or .glb
+bool loadModel(const std::string& path, Model& model);   // .gltf or .glb, or "sphere" for the material test sphere
 void destroyModel(Model& model);

@@ -1,10 +1,12 @@
 #pragma once
 #include <string>
+#include <vector>
 
 // Settings from the command line. Every capture setting has one, so a screenshot can be repeated exactly.
 struct Options {
     std::string modelPath;         // empty: DamagedHelmet
     std::string environmentPath;   // empty: Cannon Exterior
+    std::vector<std::string> materialSettings;   // --set: OpenPBR parameters for every material, as "name=value"
     int width = 1280;              // render size, and the window's starting size
     int height = 720;
     bool sizeGiven = false;        // --size given: render at that size even if the window is smaller
