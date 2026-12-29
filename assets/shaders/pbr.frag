@@ -1,8 +1,10 @@
 #version 460 core
 
 in vec3 vWorldPos;
-in vec3 vNormal;
-in vec4 vTangent;
+// With edge smoothing, a pixel can be partly covered while its centre lies outside the triangle. centroid takes
+// these two from a covered spot instead, so that a normal at the rim never tips over to the far side.
+centroid in vec3 vNormal;
+centroid in vec4 vTangent;
 in vec2 vUV;
 
 layout(binding = 0) uniform sampler2D uBaseColorTex;          // sRGB texture
@@ -151,8 +153,19 @@ void main()
     float roughness = clamp(uRoughnessFactor * mr.g, 0.0, 1.0);
     float occlusion = 1.0 + uOcclusionStrength * (texture(uOcclusionTex, vUV).r - 1.0);
     vec3 emissive = uEmissiveFactor * texture(uEmissiveTex, vUV).rgb;
-    if (uAlphaMode == ALPHA_MASK && baseColor.a < uAlphaCutoff) discard;   // cut-outs: leaves, fences, labels
     float alpha = uAlphaMode == ALPHA_BLEND ? baseColor.a : 1.0;           // opaque and mask ignore alpha
+    gl_SampleMask[0] = ~0;                                                 // cover every sample of the pixel ...
+    if (uAlphaMode == ALPHA_MASK) {
+        // ... except in cut-outs (leaves, fences, labels), which test the texture once per sample. The triangles'
+        // own edges are smoothed by the GPU, but an edge drawn in a texture is up to us.
+        int covered = 0;
+        for (int i = 0; i < gl_NumSamples; ++i) {
+            float a = uBaseColorFactor.a * texture(uBaseColorTex, interpolateAtSample(vUV, i)).a;
+            if (a >= uAlphaCutoff) covered |= 1 << i;
+        }
+        if (covered == 0) discard;
+        gl_SampleMask[0] = covered;
+    }
     vec3 n = shadingNormal();
     if (uFurnaceTest == 1) {
         baseColor = vec4(1.0);

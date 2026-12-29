@@ -204,6 +204,8 @@ int main(int argc, char** argv)
     camera.applySampleViewerOffsets(options.yawDegrees, options.pitchDegrees, options.distance);
 
     RenderTarget hdr, display;
+    const int maxSamples = maxHdrSamples();
+    int samples = std::min(options.samples, maxSamples);
     int debugView = options.view;
     int toneMapper = options.toneMapper;
     float exposureEV = options.exposureEV;
@@ -270,6 +272,9 @@ int main(int argc, char** argv)
         if (ImGui::Button("Save screenshot (F12)") || ImGui::IsKeyPressed(ImGuiKey_F12, false)) screenshotRequested = true;
         ImGui::SameLine();
         ImGui::TextDisabled("%d x %d", width, height);
+        const char* const sampleNames[] = {"Off", "2 samples", "4 samples", "8 samples"};
+        int sampleChoice = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
+        if (ImGui::Combo("Edge smoothing", &sampleChoice, sampleNames, 4)) samples = std::min(1 << sampleChoice, maxSamples);
         ImGui::SeparatorText("Camera");
         if (ImGui::Button("Reset view")) camera.frame(model.viewBoundsMin, model.viewBoundsMax, aspect);
         ImGui::SameLine();
@@ -300,7 +305,7 @@ int main(int argc, char** argv)
         ImGui::End();
 
         // ---- Scene pass: draw the model into the HDR target in linear light ----
-        resizeRenderTarget(hdr, width, height, GL_RGBA16F, true, "HDR");
+        resizeRenderTarget(hdr, width, height, samples, GL_RGBA16F, true, "HDR");
         glBindFramebuffer(GL_FRAMEBUFFER, hdr.fbo);
         glViewport(0, 0, width, height);
         const float clearColor[4] = {0.02f, 0.02f, 0.025f, 1.0f};
@@ -423,7 +428,7 @@ int main(int argc, char** argv)
 
         // ---- Tone-map pass: HDR target -> display target (8-bit, ready to show or save) ----
         glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, -1, "Tone map");
-        resizeRenderTarget(display, width, height, GL_RGBA8, false, "Display");
+        resizeRenderTarget(display, width, height, 1, GL_RGBA8, false, "Display");
         glBindFramebuffer(GL_FRAMEBUFFER, display.fbo);
         glViewport(0, 0, width, height);
         glDisable(GL_DEPTH_TEST);
@@ -436,7 +441,8 @@ int main(int argc, char** argv)
         glProgramUniform1i(toneMapProgram, 1, toneMapper);
         glProgramUniform1i(toneMapProgram, 2, mode);
         glProgramUniform1i(toneMapProgram, 3, options.matchKhronos ? 1 : 0);
-        glBindTextureUnit(0, hdr.color);
+        glProgramUniform1i(toneMapProgram, 4, samples > 1 ? 1 : 0);
+        glBindTextureUnit(samples > 1 ? 1 : 0, hdr.color);
         glBindVertexArray(emptyVao);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glPopDebugGroup();

@@ -8,6 +8,7 @@ struct Options {
     int width = 1280;              // render size, and the window's starting size
     int height = 720;
     bool sizeGiven = false;        // --size given: render at that size even if the window is smaller
+    int samples = 4;               // samples per pixel for smooth edges; 1 = off, for comparisons with the Sample Viewer
     float yawDegrees = 0.0f;       // camera offsets, same meaning as the Sample Viewer's URL parameters
     float pitchDegrees = 0.0f;
     float distance = 0.0f;

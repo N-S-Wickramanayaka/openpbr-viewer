@@ -10,8 +10,8 @@ layout(location = 1) uniform mat4 uModel;
 layout(location = 2) uniform mat3 uNormalMatrix;   // inverse transpose of uModel's 3x3 part
 
 out vec3 vWorldPos;
-out vec3 vNormal;
-out vec4 vTangent;
+centroid out vec3 vNormal;    // centroid: see pbr.frag
+centroid out vec4 vTangent;
 out vec2 vUV;
 
 void main()
