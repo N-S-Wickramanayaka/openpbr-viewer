@@ -1,14 +1,31 @@
 #include "Shader.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#include <system_error>
+#include <utility>
+
+static std::string g_errors;   // what went wrong in the build in progress
+
+static void reportError(const std::string& text)
+{
+    std::fprintf(stderr, "%s\n", text.c_str());
+    g_errors += text + "\n";
+}
+
+static std::filesystem::file_time_type changeTime(const std::string& path)
+{
+    std::error_code missing;   // editors may replace a file while saving: no time then, and we look again soon
+    return std::filesystem::last_write_time(path, missing);
+}
 
 static std::string readFile(const std::string& path)
 {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
-        std::fprintf(stderr, "Cannot open %s\n", path.c_str());
+        reportError("Cannot open " + path);
         return {};
     }
     std::stringstream ss;
@@ -17,10 +34,12 @@ static std::string readFile(const std::string& path)
 }
 
 // Reads a shader and pastes in every line of the form  #include "file.glsl"  (path relative to the shader).
-// GLSL has no #include of its own. The #line directives keep compiler errors pointing at the right line
-// of the including file.
-static std::string loadShaderSource(const std::string& path, int depth = 0)
+// GLSL has no #include of its own. The #line directives keep compiler errors pointing at the right line, and
+// number the files: 0 is the shader itself, 1 the first file it includes, and so on. `files` lists them.
+static std::string loadShaderSource(const std::string& path, std::vector<WatchedFile>& files, int depth = 0)
 {
+    const std::string fileNumber = std::to_string(files.size());
+    files.push_back({path, changeTime(path)});   // the time first: a save during the read then counts as a change
     const std::string text = readFile(path);
     if (text.empty() || depth > 4) return text;   // the depth limit stops a file that includes itself
     const std::string folder = path.substr(0, path.find_last_of("/\\") + 1);
@@ -33,9 +52,11 @@ static std::string loadShaderSource(const std::string& path, int depth = 0)
         if (line.rfind("#include \"", 0) == 0) {
             const std::size_t start = line.find('"') + 1;
             const std::size_t end = line.find('"', start);
-            const std::string included = loadShaderSource(folder + line.substr(start, end - start), depth + 1);
+            const std::string includedNumber = std::to_string(files.size());
+            const std::string included = loadShaderSource(folder + line.substr(start, end - start), files, depth + 1);
             if (included.empty()) return {};
-            out += "#line 1\n" + included + "\n#line " + std::to_string(lineNumber + 1) + "\n";
+            out += "#line 1 " + includedNumber + "\n" + included + "\n#line " + std::to_string(lineNumber + 1) + " " +
+                   fileNumber + "\n";
         } else {
             out += line + "\n";
         }
@@ -43,9 +64,11 @@ static std::string loadShaderSource(const std::string& path, int depth = 0)
     return out;
 }
 
-static GLuint compileStage(GLenum stage, const std::string& path)
+static GLuint compileStage(GLenum stage, const std::string& path, std::vector<WatchedFile>& files)
 {
-    const std::string source = loadShaderSource(path);
+    std::vector<WatchedFile> stageFiles;
+    const std::string source = loadShaderSource(path, stageFiles);
+    files.insert(files.end(), stageFiles.begin(), stageFiles.end());
     if (source.empty()) return 0;
 
     GLuint shader = glCreateShader(stage);
@@ -58,7 +81,10 @@ static GLuint compileStage(GLenum stage, const std::string& path)
     if (!ok) {
         char log[4096];
         glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Compile error in %s:\n%s\n", path.c_str(), log);
+        std::string message = "Compile error in " + path + ":\n" + log;
+        for (std::size_t i = 1; i < stageFiles.size(); ++i)
+            message += "\n(file " + std::to_string(i) + " is " + stageFiles[i].path + ")";
+        reportError(message);
         glDeleteShader(shader);
         return 0;
     }
@@ -77,7 +103,7 @@ static GLuint linkProgram(const GLuint* shaders, int count, const std::string& n
     if (!ok) {
         char log[4096];
         glGetProgramInfoLog(program, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Link error (%s):\n%s\n", name.c_str(), log);
+        reportError("Link error (" + name + "):\n" + log);
         glDeleteProgram(program);
         return 0;
     }
@@ -85,22 +111,39 @@ static GLuint linkProgram(const GLuint* shaders, int count, const std::string& n
     return program;
 }
 
-GLuint loadProgram(const std::string& vertPath, const std::string& fragPath)
+bool buildProgram(LiveProgram& program)
 {
-    GLuint vs = compileStage(GL_VERTEX_SHADER, vertPath);
-    GLuint fs = compileStage(GL_FRAGMENT_SHADER, fragPath);
-    if (!vs || !fs) {
-        glDeleteShader(vs);
+    g_errors.clear();
+    program.files.clear();
+    const GLuint vs = compileStage(GL_VERTEX_SHADER, program.vertPath, program.files);
+    const GLuint fs = compileStage(GL_FRAGMENT_SHADER, program.fragPath, program.files);
+
+    GLuint built = 0;
+    if (vs && fs) {
+        const GLuint shaders[2] = {vs, fs};
+        built = linkProgram(shaders, 2, program.fragPath);
+    } else {
+        glDeleteShader(vs);   // deleting shader 0 is allowed and does nothing
         glDeleteShader(fs);
-        return 0;
     }
-    const GLuint shaders[2] = {vs, fs};
-    return linkProgram(shaders, 2, fragPath);
+    program.error = std::move(g_errors);
+    if (!built) return false;
+    glDeleteProgram(program.id);
+    program.id = built;
+    return true;
+}
+
+void rebuildIfChanged(LiveProgram& program)
+{
+    const bool changed = std::any_of(program.files.begin(), program.files.end(),
+                                     [](const WatchedFile& file) { return changeTime(file.path) != file.time; });
+    if (changed && buildProgram(program)) std::printf("Reloaded %s\n", program.fragPath.c_str());
 }
 
 GLuint loadComputeProgram(const std::string& path)
 {
-    GLuint cs = compileStage(GL_COMPUTE_SHADER, path);
+    std::vector<WatchedFile> files;
+    GLuint cs = compileStage(GL_COMPUTE_SHADER, path, files);
     if (!cs) return 0;
     return linkProgram(&cs, 1, path);
 }

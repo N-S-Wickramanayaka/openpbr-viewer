@@ -162,10 +162,16 @@ int main(int argc, char** argv)
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 460");
 
-    GLuint pbrProgram = loadProgram(ASSET_DIR "shaders/pbr.vert", ASSET_DIR "shaders/pbr.frag");
-    GLuint toneMapProgram = loadProgram(ASSET_DIR "shaders/fullscreen.vert", ASSET_DIR "shaders/tonemap.frag");
-    GLuint backgroundProgram = loadProgram(ASSET_DIR "shaders/background.vert", ASSET_DIR "shaders/background.frag");
-    if (!pbrProgram || !toneMapProgram || !backgroundProgram) return EXIT_FAILURE;
+    LiveProgram livePbr, liveToneMap, liveBackground;
+    livePbr.vertPath = ASSET_DIR "shaders/pbr.vert";
+    livePbr.fragPath = ASSET_DIR "shaders/pbr.frag";
+    liveToneMap.vertPath = ASSET_DIR "shaders/fullscreen.vert";
+    liveToneMap.fragPath = ASSET_DIR "shaders/tonemap.frag";
+    liveBackground.vertPath = ASSET_DIR "shaders/background.vert";
+    liveBackground.fragPath = ASSET_DIR "shaders/background.frag";
+    LiveProgram* const livePrograms[] = {&livePbr, &liveToneMap, &liveBackground};
+    for (LiveProgram* program : livePrograms)
+        if (!buildProgram(*program)) return EXIT_FAILURE;
 
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);   // filter across cube face edges instead of showing seams
 
@@ -216,6 +222,7 @@ int main(int argc, char** argv)
     int capturedFrames = 0;
     bool screenshotRequested = false;
     double lastTime = glfwGetTime();
+    double nextShaderCheck = 0.0;
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -236,6 +243,11 @@ int main(int argc, char** argv)
         const double now = glfwGetTime();
         const float dt = float(now - lastTime);
         lastTime = now;
+        if (now >= nextShaderCheck) {   // four times a second is quick enough to feel instant
+            for (LiveProgram* program : livePrograms) rebuildIfChanged(*program);
+            nextShaderCheck = now + 0.25;
+        }
+        const GLuint pbrProgram = livePbr.id, toneMapProgram = liveToneMap.id, backgroundProgram = liveBackground.id;
         if (options.turntableFrames > 0) {
             spinAngle = glm::two_pi<float>() * float(capturedFrames) / float(options.turntableFrames);
         } else if (spin) {
@@ -260,6 +272,12 @@ int main(int argc, char** argv)
         ImGui::Begin("Viewer");
         ImGui::Text("%.1f fps (%.2f ms)", io.Framerate, 1000.0f / io.Framerate);
         if (ImGui::Checkbox("VSync", &vsync)) glfwSwapInterval(vsync ? 1 : 0);
+        for (const LiveProgram* program : livePrograms) {   // a reload failed: the previous shader keeps running
+            if (program->error.empty()) continue;
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
+            ImGui::TextWrapped("%s", program->error.c_str());
+            ImGui::PopStyleColor();
+        }
         ImGui::TextDisabled("Drop a .glb, .gltf or .hdr file on the window to open it");
         if (ImGui::Button("DamagedHelmet"))
             openModel(ASSET_DIR "models/DamagedHelmet.glb", model, camera, lights, aspect);
@@ -484,12 +502,10 @@ int main(int argc, char** argv)
     destroyEnvironment(furnace);
     destroyIblPrograms(iblPrograms);
     glDeleteTextures(1, &brdfLut);
-    glDeleteProgram(backgroundProgram);
     destroyRenderTarget(hdr);
     destroyRenderTarget(display);
     glDeleteVertexArrays(1, &emptyVao);
-    glDeleteProgram(toneMapProgram);
-    glDeleteProgram(pbrProgram);
+    for (LiveProgram* program : livePrograms) glDeleteProgram(program->id);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
