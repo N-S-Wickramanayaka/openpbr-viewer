@@ -6,14 +6,17 @@ A real-time physically based renderer in C++20 and OpenGL 4.6. It loads glTF 2.0
 
 [Full-quality video (1080p MP4)](docs/media/turntable.mp4)
 
-**Status:** Phase 1 of 8 complete: glTF viewer with image-based lighting. Next: the OpenPBR material model.
+**Status:** Phase 1 of 8 is complete: a glTF viewer with image-based lighting. Phase 2, the OpenPBR base material, is in progress. Materials are now stored and edited as OpenPBR parameters, but are still shaded with the glTF metal/rough model. Next: OpenPBR shading for metals and dielectrics.
 
 ## Features
 
 - **glTF 2.0 metal/rough materials:** base colour, metallic, roughness, normal, occlusion and emissive maps, MikkTSpace tangents, and the opaque, mask and blend alpha modes.
+- **OpenPBR parameters:** glTF materials are translated to OpenPBR parameters when a file loads. The Material window edits the ones the shader uses so far: `base_weight`, `base_color`, `base_metalness`, `specular_roughness`, `emission_luminance` and `emission_color`.
 - **Image-based lighting:** split-sum approximation with multiple-scattering energy compensation. The irradiance map, prefiltered reflections and BRDF table are computed on the GPU with compute shaders.
 - **Direct lighting:** an optional sun and point light, using GGX with height-correlated Smith visibility.
 - **HDR pipeline:** floating-point render target, exposure control, and Khronos PBR Neutral or ACES tone mapping.
+- **Smooth edges:** multisampling with 2, 4 or 8 samples per pixel (4 by default). Each sample is tone mapped before averaging, so edges next to bright highlights stay smooth, and cut-out textures are smoothed too.
+- **Shader hot reload:** saving a drawing shader updates the picture within a second. If it has an error, the message appears in the window and the previous version keeps running.
 - **Checking tools:** a white furnace test, plus debug views for each material input and each lighting term.
 - **Repeatable captures:** screenshots and turntables from the command line, at any size up to what the GPU supports.
 
@@ -30,7 +33,7 @@ The same model, camera and environment rendered in both viewers at 1280 x 720:
 | NormalTangentMirrorTest | Tangents with mirrored UVs | 1.74 | 41.2 dB |
 | AlphaBlendModeTest | Alpha modes and cutoff | 1.95 | 38.7 dB |
 
-Measured over the whole frame, background included, with [tools/compare_images.py](tools/compare_images.py) against captures of the [hosted Sample Viewer](https://github.khronos.org/glTF-Sample-Viewer-Release/) at its default settings. A higher PSNR means a closer match.
+Measured over the whole frame, background included, with [tools/compare_images.py](tools/compare_images.py) against captures of the [hosted Sample Viewer](https://github.khronos.org/glTF-Sample-Viewer-Release/) at its default settings. This viewer's captures use `--msaa 1`, because the Sample Viewer does not smooth edges. A higher PSNR means a closer match.
 
 ![This viewer, the Khronos Sample Viewer, and their difference amplified four times](docs/media/damaged-helmet-comparison.png)
 
@@ -43,9 +46,9 @@ Much of the remaining difference comes from two shortcuts in the Sample Viewer:
 - **Display curve:** it encodes colours with `pow(color, 1/2.2)` instead of the exact sRGB curve, which makes dark surfaces slightly brighter.
 - **Sky box:** it draws the sky as a box two units wide with the camera slightly behind the centre, so the background looks about 10% too wide.
 
-This viewer does neither by default. The `--match-khronos` option copies both, to measure how much they account for:
+This viewer does neither by default. The `--match-khronos` option copies both, and turns edge smoothing off, to measure how much they account for:
 
-| Model | Mean difference: default | With `--match-khronos` | PSNR: default | With `--match-khronos` |
+| Model | Mean difference: `--msaa 1` | With `--match-khronos` | PSNR: `--msaa 1` | With `--match-khronos` |
 | --- | --- | --- | --- | --- |
 | DamagedHelmet | 1.95 | 0.88 | 39.9 dB | 45.8 dB |
 | MetalRoughSpheres | 1.77 | 0.80 | 41.2 dB | 46.7 dB |
@@ -55,6 +58,15 @@ This viewer does neither by default. The `--match-khronos` option copies both, t
 | AlphaBlendModeTest | 1.95 | 0.97 | 38.7 dB | 41.0 dB |
 
 The mean difference falls by 50 to 74%, depending on the model.
+
+### Edge smoothing
+
+Each 1280 x 720 capture compared with a nearly perfect image, made by rendering at six times the size and shrinking the result. The numbers are PSNR, so higher is closer:
+
+| Model | Off | 2 samples | 4 samples (default) | 8 samples |
+| --- | --- | --- | --- | --- |
+| DamagedHelmet | 36.9 dB | 39.9 dB | 42.0 dB | 42.5 dB |
+| MetalRoughSpheres | 40.2 dB | 43.8 dB | 46.5 dB | 47.6 dB |
 
 ## Build
 
@@ -78,6 +90,10 @@ With Visual Studio 2026 and "Desktop development with C++", open the folder in V
 
 Drag with the left mouse button to orbit and scroll to zoom. Drop a `.glb`, `.gltf` or `.hdr` file on the window to open it. F12 saves a screenshot.
 
+The Material window edits the OpenPBR parameters of the model's materials live; pick which material under "Edit". The Sphere button opens a plain sphere, the clearest place to see what each parameter does.
+
+To work on the shaders, edit the files in `assets/shaders` while the viewer runs. Compute shaders (`.comp`) and `ibl_common.glsl` are only read at startup, so restart the viewer after changing those.
+
 The examples below write `viewer` for the path to the program. `viewer --help` lists every option.
 
     # Open a model from a chosen angle
@@ -85,6 +101,12 @@ The examples below write `viewer` for the path to the program. `viewer --help` l
 
     # Save one frame and quit
     viewer --size 1280x720 --screenshot helmet.png
+
+    # Open the test sphere as copper; --set changes an OpenPBR parameter and can be repeated
+    viewer sphere --set base_metalness=1 --set base_color=0.94,0.62,0.52
+
+    # Choose the samples per pixel for smooth edges: 1 (off), 2, 4 or 8
+    viewer model.glb --msaa 8
 
     # Save only the specular lighting
     viewer --view specular --screenshot specular.png
@@ -95,7 +117,7 @@ The examples below write `viewer` for the path to the program. `viewer --help` l
     # Copy the Sample Viewer's display curve and sky box, for comparisons only
     viewer model.glb --size 1280x720 --match-khronos --screenshot matched.png
 
-To compare two images of the same size (needs `pip install pillow numpy`):
+To compare two images of the same size (needs `pip install pillow numpy`). For comparisons with the Sample Viewer, capture with `--msaa 1` or `--match-khronos`:
 
     python tools/compare_images.py ours.png reference.png --out compare
 
